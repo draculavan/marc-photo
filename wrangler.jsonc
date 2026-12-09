@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "marc-photo",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-03-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "GEMINI_PROXY", "class_name": "GeminiProxyDO" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["GeminiProxyDO"] }
+  ],
+  "kv_namespaces": [
+    { "binding": "RECIPES_KV", "id": "YOUR_RECIPES_KV_NAMESPACE_ID" }
+  ]
+}

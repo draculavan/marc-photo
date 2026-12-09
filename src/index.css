@@ -1,0 +1,144 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-void: #0B0B0C;
+  --bg-surface: #161618;
+  --bg-elevated: #1E1E22;
+  --border-hairline: #28282D;
+  --ink-primary: #F3F2EE;
+  --ink-muted: #8E8C86;
+  --accent-amber: #E5A93C;
+  --accent-red: #E2231A;
+
+  --font-mono-optic: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --font-sans-ui: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100dvh;
+  background-color: var(--bg-void);
+  color: var(--ink-primary);
+  font-family: var(--font-sans-ui);
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+#root {
+  width: 100%;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-void);
+  overflow-x: clip;
+}
+
+.darkroom-shell {
+  width: 100%;
+  min-height: 100dvh;
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-void);
+  color: var(--ink-primary);
+}
+
+.font-optic {
+  font-family: var(--font-mono-optic);
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Visible accessible keyboard focus ring */
+:where(button, input, a, select, textarea, [tabindex]):focus-visible {
+  outline: 1.5px solid var(--accent-amber);
+  outline-offset: 2px;
+}
+
+/* iOS 18 native <input type="checkbox" switch> + optical fallback for desktop/Chromium */
+input[type="checkbox"][switch],
+input[type="checkbox"].optic-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 42px;
+  height: 24px;
+  border-radius: 9999px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+input[type="checkbox"][switch]::before,
+input[type="checkbox"].optic-switch::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background-color: var(--ink-muted);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
+}
+
+input[type="checkbox"][switch]:checked,
+input[type="checkbox"].optic-switch:checked {
+  background-color: rgba(229, 169, 60, 0.18);
+  border-color: var(--accent-amber);
+}
+
+input[type="checkbox"][switch]:checked::before,
+input[type="checkbox"].optic-switch:checked::before {
+  transform: translateX(18px);
+  background-color: var(--accent-amber);
+}
+
+input[type="checkbox"][switch]:disabled,
+input[type="checkbox"].optic-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,78 @@
+import type { ApiErrorResponse, AuthVerifyResponse } from "../shared/contracts.ts";
+import { requireDarkroomAuth } from "./auth.ts";
+import { GeminiProxyDO, type WorkerEnv } from "./proxy-do.ts";
+import { handleRecipesRequest } from "./recipes.ts";
+
+export { GeminiProxyDO };
+export type { WorkerEnv };
+
+const DO_INSTANCE_NAME = "wnam-anchor-v1";
+
+function jsonResponse<T>(payload: T, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+function getWnamProxyStub(env: WorkerEnv): DurableObjectStub {
+  const id = env.GEMINI_PROXY.idFromName(DO_INSTANCE_NAME);
+  return env.GEMINI_PROXY.get(id, { locationHint: "wnam" });
+}
+
+export default {
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname.startsWith("/api/")) {
+      const authError = await requireDarkroomAuth(request, env);
+      if (authError) {
+        return authError;
+      }
+
+      if (url.pathname === "/api/auth/verify") {
+        if (request.method !== "POST") {
+          const err: ApiErrorResponse = { ok: false, error: "METHOD_NOT_ALLOWED" };
+          return jsonResponse(err, 405);
+        }
+        const okRes: AuthVerifyResponse = { ok: true };
+        return jsonResponse(okRes, 200);
+      }
+
+      if (url.pathname === "/api/recipes") {
+        return handleRecipesRequest(request, env);
+      }
+
+      if (url.pathname === "/api/director/plan") {
+        if (request.method !== "POST") {
+          const err: ApiErrorResponse = { ok: false, error: "METHOD_NOT_ALLOWED" };
+          return jsonResponse(err, 405);
+        }
+        const stub = getWnamProxyStub(env);
+        return stub.fetch(
+          new Request("https://gemini-proxy.internal/plan", request),
+        );
+      }
+
+      if (url.pathname === "/api/director/render") {
+        if (request.method !== "POST") {
+          const err: ApiErrorResponse = { ok: false, error: "METHOD_NOT_ALLOWED" };
+          return jsonResponse(err, 405);
+        }
+        const stub = getWnamProxyStub(env);
+        return stub.fetch(
+          new Request("https://gemini-proxy.internal/render", request),
+        );
+      }
+
+      // Guard: unknown /api/* routes MUST never fall through to static ASSETS
+      const notFound: ApiErrorResponse = { ok: false, error: "NOT_FOUND" };
+      return jsonResponse(notFound, 404);
+    }
+
+    return env.ASSETS.fetch(request);
+  },
+} satisfies ExportedHandler<WorkerEnv>;
