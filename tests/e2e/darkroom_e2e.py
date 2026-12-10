@@ -138,7 +138,7 @@ def sha256_str(value: str) -> str:
 
 
 def wait_for_v2_contact_sheet(page: Page) -> list[dict[str, Any]]:
-    page.locator("header", has_text="V2 · CONTACT SHEET").wait_for(
+    page.locator("header", has_text="V2 · 接触印相").wait_for(
         state="visible", timeout=15_000
     )
     page.wait_for_function(
@@ -557,6 +557,9 @@ def run_m3(base_url: str, screenshots_dir: Path) -> dict[str, Any]:
             page.goto(base_url, wait_until="networkidle", timeout=30_000)
             passcode_input = page.locator("#darkroom-passcode")
             passcode_input.wait_for(state="visible", timeout=15_000)
+            assert_no_horizontal_overflow(page, "M3-V0")
+            m3_v0_screen = screenshots_dir / "m3_v0.png"
+            page.screenshot(path=str(m3_v0_screen), full_page=False)
 
             negative_auth_probe_active = True
             passcode_input.fill(f"{passcode}_invalid_probe")
@@ -622,9 +625,55 @@ def run_m3(base_url: str, screenshots_dir: Path) -> dict[str, Any]:
             m3_v1_screen = screenshots_dir / "m3_v1.png"
             page.screenshot(path=str(m3_v1_screen), full_page=False)
 
-            # 3. V2 -> '换一批' -> V3 -> V4
+            # 3. V2 -> OLED telemetry & 0ms labels -> Abort probe -> '换一批' -> V3 -> V4
+            v2_render_start_idx = len(render_requests)
             blind_btn.click()
+            telemetry_bar = page.locator('[aria-label="暗房实时遥测"]')
+            telemetry_bar.wait_for(state="visible", timeout=10_000)
+            # Wait briefly so 0ms seeds & rotating aperture blades are visible in V2 loading state
+            page.wait_for_function(
+                """() => {
+                  const grid = document.querySelector('section[aria-label="四宫格暗房印样灯箱"]');
+                  if (!grid) return false;
+                  const busy = grid.querySelectorAll('[aria-busy="true"]');
+                  return busy.length >= 1;
+                }""",
+                timeout=10_000,
+            )
+            page.wait_for_timeout(350)
+            telemetry_text = telemetry_bar.inner_text()
+            for token in ("① 传片", "② 导演", "③ 美西显影"):
+                if token not in telemetry_text:
+                    raise AssertionError(f"Missing telemetry token {token!r} in {telemetry_text!r}")
+            assert_no_horizontal_overflow(page, "M3-V2-loading")
+            m3_v2_loading_screen = screenshots_dir / "m3_v2_loading.png"
+            page.screenshot(path=str(m3_v2_loading_screen), full_page=False)
+
             v2_batch1_cells = wait_for_v2_contact_sheet(page)
+            assert_no_horizontal_overflow(page, "M3-V2-batch1")
+            m3_v2_screen = screenshots_dir / "m3_v2.png"
+            page.screenshot(path=str(m3_v2_screen), full_page=False)
+
+            # Verify 1K proof renders used lightweight 1024px proofBase64 (< 350 KB decoded)
+            v2_1k_renders = [
+                r
+                for r in render_requests[v2_render_start_idx:]
+                if isinstance(r.get("json"), dict) and r["json"].get("tier") == "1K"
+            ]
+            if len(v2_1k_renders) < 3:
+                raise AssertionError(f"Expected >=3 1K renders in V2, got {len(v2_1k_renders)}")
+            for req_entry in v2_1k_renders:
+                b64_str = req_entry["json"].get("image1Base64", "")
+                if len(b64_str) >= len(v1_info["b64"]):
+                    raise AssertionError(
+                        f"Expected 1K proof payload smaller than 2K working master ({len(b64_str)} vs {len(v1_info['b64'])})"
+                    )
+                approx_bytes = (len(b64_str) * 3) // 4
+                if approx_bytes > 350_000:
+                    raise AssertionError(
+                        f"Expected 1K proof payload ~200-300KB (<=350KB), got {approx_bytes} bytes"
+                    )
+
             batch1_labels = [c["label"] for c in v2_batch1_cells]
             batch1_hashes = [
                 sha256_str(
@@ -639,7 +688,14 @@ def run_m3(base_url: str, screenshots_dir: Path) -> dict[str, Any]:
             shuffle_btn = page.get_by_role("button", name="换一批")
             if "🎲" in shuffle_btn.inner_text():
                 raise AssertionError(f"Doubled dice glyph in V2 shuffle: {shuffle_btn.inner_text()!r}")
-            assert_no_horizontal_overflow(page, "M3-V2-batch1")
+
+            # Verify live Abort button works cleanly mid-flight before running batch 2
+            shuffle_btn.click()
+            abort_btn = telemetry_bar.get_by_role("button", name="中止")
+            abort_btn.wait_for(state="visible", timeout=10_000)
+            abort_btn.click()
+            page.wait_for_timeout(400)
+            assert_no_horizontal_overflow(page, "M3-V2-aborted")
 
             shuffle_btn.click()
             # Wait for batch 2 to start loading (or replace) then finish all 3 new cells
@@ -684,6 +740,8 @@ def run_m3(base_url: str, screenshots_dir: Path) -> dict[str, Any]:
             page.get_by_label("一句微调指令").fill("保留皮肤质感")
             if page.get_by_role("button", name="2K 默认").get_attribute("aria-pressed") != "true":
                 raise AssertionError("Expected '[2K 默认]' selected on V3")
+            m3_v3_screen = screenshots_dir / "m3_v3.png"
+            page.screenshot(path=str(m3_v3_screen), full_page=False)
 
             render_idx_before_v4 = len(render_requests)
             page.get_by_role("button", name="冲印母版").click()
@@ -739,7 +797,7 @@ def run_m3(base_url: str, screenshots_dir: Path) -> dict[str, Any]:
 
             # V4: Split-curtain switch toggle + horizontal pointer drag
             split_switch = page.locator('input[aria-label="拉帘对比模式"]')
-            split_label_text = page.locator("label", has_text="拉帘对比模式").inner_text()
+            split_label_text = page.locator("label", has_text="拉帘对比").inner_text()
             if "⇄" in split_label_text:
                 raise AssertionError(f"Doubled split glyph in V4 label: {split_label_text!r}")
             split_switch.click(force=True)
@@ -950,6 +1008,9 @@ def run_m3(base_url: str, screenshots_dir: Path) -> dict[str, Any]:
                 "stage": "m3",
                 "viewport": "390x844@2x",
                 "v0_negative_check_passed": True,
+                "v0": {
+                    "screenshot": str(m3_v0_screen),
+                },
                 "v1": {
                     "dims": v1_info["dims"],
                     "tz_check": tz_check,
@@ -960,6 +1021,12 @@ def run_m3(base_url: str, screenshots_dir: Path) -> dict[str, Any]:
                     "batch1_labels": batch1_labels,
                     "batch2_labels": batch2_labels,
                     "shuffle_replaced_batch": True,
+                    "proof_payload_lightweight_verified": True,
+                    "abort_verified": True,
+                    "screenshots": [str(m3_v2_loading_screen), str(m3_v2_screen)],
+                },
+                "v3": {
+                    "screenshot": str(m3_v3_screen),
                 },
                 "v4": {
                     "dims": v4_dims,

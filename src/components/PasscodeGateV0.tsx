@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { isAbortError, isUnauthorizedError, verifyPasscode } from "../api/client";
+import { CornerScrew } from "./HardwareBezel";
+import { ApertureIcon } from "./Icons";
 
 export interface PasscodeGateV0Props {
   initialNotice?: string | null;
@@ -54,28 +56,33 @@ export function PasscodeGateV0({
         aria-hidden="true"
         className="pointer-events-none absolute inset-4 sm:inset-8"
       >
-        <span className="absolute left-0 top-0 h-4 w-4 border-l border-t border-[var(--border-hairline)]" />
-        <span className="absolute right-0 top-0 h-4 w-4 border-r border-t border-[var(--border-hairline)]" />
-        <span className="absolute bottom-0 left-0 h-4 w-4 border-b border-l border-[var(--border-hairline)]" />
-        <span className="absolute bottom-0 right-0 h-4 w-4 border-b border-r border-[var(--border-hairline)]" />
+        <span className="absolute left-0 top-0 h-4 w-4 border-l border-t border-[var(--accent-amber)]/35" />
+        <span className="absolute right-0 top-0 h-4 w-4 border-r border-t border-[var(--accent-amber)]/35" />
+        <span className="absolute bottom-0 left-0 h-4 w-4 border-b border-l border-[var(--accent-amber)]/35" />
+        <span className="absolute bottom-0 right-0 h-4 w-4 border-b border-r border-[var(--accent-amber)]/35" />
       </div>
 
       <section
         aria-label="暗房口令门禁"
-        className="relative w-full max-w-[360px] rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.72)]"
+        className="leica-bezel-frame relative w-full max-w-[366px] rounded-[8px] p-6"
       >
+        <CornerScrew className="absolute left-2.5 top-2.5" />
+        <CornerScrew className="absolute right-2.5 top-2.5" />
+        <CornerScrew className="absolute bottom-2.5 left-2.5" />
+        <CornerScrew className="absolute bottom-2.5 right-2.5" />
+
         {/* Top optical barrel inscription */}
-        <header className="mb-7 flex items-center justify-between border-b border-[var(--border-hairline)] pb-4">
+        <header className="mb-6 flex items-center justify-between border-b border-[#25252C] pb-4">
           <div className="flex items-center gap-2.5">
             <span
               aria-hidden="true"
-              className="inline-block h-2.5 w-2.5 rounded-full bg-[var(--accent-red)] shadow-[0_0_10px_rgba(226,35,26,0.55)]"
+              className="leica-led-red inline-block h-2.5 w-2.5 rounded-full"
             />
             <span className="font-optic text-[11px] font-medium tracking-[0.22em] text-[var(--ink-primary)] uppercase">
               MARC PHOTO · DARKROOM
             </span>
           </div>
-          <span className="font-optic text-[10px] tracking-[0.16em] text-[var(--accent-amber)]">
+          <span className="font-optic rounded-[3px] border border-[var(--accent-amber)]/50 bg-[#251E12] px-1.5 py-0.5 text-[10px] tracking-[0.12em] text-[var(--accent-amber)]">
             V0
           </span>
         </header>
@@ -84,16 +91,15 @@ export function PasscodeGateV0({
         <div className="mb-6 flex items-center gap-3.5">
           <div
             aria-hidden="true"
-            className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-void)]"
+            className="leica-oled relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full"
           >
-            <div className="h-6 w-6 rounded-full border border-[var(--accent-amber)]/80" />
-            <div className="absolute h-2 w-2 rounded-full bg-[var(--bg-elevated)] ring-1 ring-[var(--border-hairline)]" />
+            <ApertureIcon size={24} className="text-[var(--accent-amber)]/90" />
           </div>
           <div>
             <h1 className="text-[16px] font-medium tracking-[0.02em] text-[var(--ink-primary)]">
               暗房口令校验
             </h1>
-            <p className="font-optic mt-0.5 text-[11px] tracking-[0.08em] text-[var(--ink-muted)]">
+            <p className="font-optic mt-0.5 text-[10.5px] tracking-[0.08em] text-[var(--ink-muted)]">
               OPTICAL GATE · ZERO CLOUD STORAGE
             </p>
           </div>
@@ -103,7 +109,7 @@ export function PasscodeGateV0({
           <div className="space-y-2">
             <label
               htmlFor="darkroom-passcode"
-              className="font-optic block text-[11px] tracking-[0.14em] text-[var(--ink-muted)] uppercase"
+              className="font-optic block text-[10.5px] tracking-[0.14em] text-[var(--ink-muted)] uppercase"
             >
               PASSCODE
             </label>
@@ -126,14 +132,14 @@ export function PasscodeGateV0({
                 disabled={submitting}
                 aria-invalid={errorMessage ? "true" : "false"}
                 aria-describedby={errorMessage ? "passcode-error" : undefined}
-                className="font-optic h-12 w-full rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-void)] pl-3.5 pr-11 text-[15px] tracking-[0.08em] text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[13px] placeholder:tracking-normal placeholder:text-[var(--ink-muted)]/70 transition-colors focus:border-[var(--accent-amber)] focus:outline-none disabled:opacity-60"
+                className="leica-oled font-optic h-12 w-full rounded-[6px] pl-3.5 pr-11 text-[15px] tracking-[0.08em] text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[13px] placeholder:tracking-normal placeholder:text-[var(--ink-muted)]/70 transition-colors focus:border-[var(--accent-amber)] focus:outline-none disabled:opacity-60"
               />
               <button
                 type="button"
                 onClick={() => setRevealed((prev) => !prev)}
                 aria-label={revealed ? "隐藏口令" : "显示口令"}
                 aria-pressed={revealed}
-                className="absolute right-1.5 flex h-9 w-9 items-center justify-center rounded-[2px] text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
+                className="absolute right-1.5 flex h-9 w-9 cursor-pointer items-center justify-center rounded-[4px] text-[var(--ink-muted)] transition-colors hover:text-[var(--ink-primary)]"
               >
                 {revealed ? (
                   <svg
@@ -176,7 +182,7 @@ export function PasscodeGateV0({
             <div
               id="passcode-error"
               role="alert"
-              className="flex items-center gap-2 rounded-[2px] border border-[var(--accent-red)]/50 bg-[var(--accent-red)]/10 px-3 py-2 text-[12.5px] text-[var(--ink-primary)]"
+              className="flex items-center gap-2 rounded-[5px] border border-[var(--accent-red)]/55 bg-[var(--accent-red)]/12 px-3 py-2 text-[12.5px] text-[var(--ink-primary)]"
             >
               <span
                 aria-hidden="true"
@@ -189,7 +195,7 @@ export function PasscodeGateV0({
           <button
             type="submit"
             disabled={submitting}
-            className="flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-[2px] bg-[var(--accent-red)] px-4 text-[14px] font-medium tracking-[0.06em] text-[var(--ink-primary)] transition-opacity hover:opacity-92 active:opacity-85 disabled:cursor-not-allowed disabled:opacity-55"
+            className="leica-ruby-bar flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-[6px] px-4 text-[14px] font-medium tracking-[0.06em] text-[var(--ink-primary)] transition-opacity hover:opacity-92 active:opacity-85 disabled:cursor-not-allowed disabled:opacity-55"
           >
             <span
               aria-hidden="true"
@@ -199,7 +205,7 @@ export function PasscodeGateV0({
           </button>
         </form>
 
-        <footer className="mt-6 flex items-center justify-between border-t border-[var(--border-hairline)] pt-3.5">
+        <footer className="mt-6 flex items-center justify-between border-t border-[#25252C] pt-3.5">
           <span className="font-optic text-[10px] tracking-[0.14em] text-[var(--ink-muted)]">
             35MM · FILM · DIGITAL
           </span>

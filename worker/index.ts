@@ -52,9 +52,9 @@ export default {
           return jsonResponse(err, 405);
         }
         const stub = getWnamProxyStub(env);
-        return stub.fetch(
-          new Request("https://gemini-proxy.internal/plan", request),
-        );
+        const doUrl = new URL("https://gemini-proxy.internal/plan");
+        doUrl.search = url.search;
+        return stub.fetch(new Request(doUrl.toString(), request));
       }
 
       if (url.pathname === "/api/director/render") {
@@ -63,9 +63,9 @@ export default {
           return jsonResponse(err, 405);
         }
         const stub = getWnamProxyStub(env);
-        return stub.fetch(
-          new Request("https://gemini-proxy.internal/render", request),
-        );
+        const doUrl = new URL("https://gemini-proxy.internal/render");
+        doUrl.search = url.search;
+        return stub.fetch(new Request(doUrl.toString(), request));
       }
 
       // Guard: unknown /api/* routes MUST never fall through to static ASSETS

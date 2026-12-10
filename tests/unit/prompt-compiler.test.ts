@@ -10,10 +10,13 @@ import {
   IMAGE2_ROLE_INSTRUCTIONS,
   buildFlashPlanRequest,
   buildFlashSystemAndUserPrompt,
+  buildPreliminaryPlanSlots,
   compileFallbackPrompt,
   enforceFourStageStructure,
+  extractCompletedProposalObjects,
   extractFlashJsonText,
   finalizePlanProposals,
+  finalizeSinglePlanProposal,
   sanitizeCompiledPrompt,
 } from "../../worker/director/prompt-compiler.ts";
 import { sampleSeeds } from "../../worker/director/style-dice.ts";
@@ -363,5 +366,59 @@ describe("prompt-compiler.ts — recipe mode & response extraction", () => {
         candidates: [{ content: { parts: [{ text: '  {"proposals":[]}  ' }] } }],
       }),
     ).toBe('{"proposals":[]}');
+  });
+
+  it("sets thinkingConfig.thinkingBudget = 0 on gemini-3.5-flash plan request", () => {
+    const seeds = sampleSeeds({ count: 3, mode: "balanced" }).seeds;
+    const req: PlanRequest = {
+      mode: "balanced",
+      aspectRatio: "2:3",
+      image1PreviewBase64: "AAAA",
+      image1MimeType: "image/jpeg",
+    };
+
+    const flashReq = buildFlashPlanRequest(req, seeds) as {
+      generationConfig: {
+        responseMimeType: string;
+        temperature: number;
+        thinkingConfig?: { thinkingBudget: number };
+      };
+    };
+
+    expect(flashReq.generationConfig.thinkingConfig).toEqual({
+      thinkingBudget: 0,
+    });
+  });
+
+  it("builds 0ms preliminary slots and incrementally parses streamed JSON proposal items", () => {
+    const seeds = sampleSeeds({ count: 3, mode: "balanced" }).seeds;
+    const req: PlanRequest = {
+      mode: "balanced",
+      aspectRatio: "2:3",
+      image1PreviewBase64: "AAAA",
+      image1MimeType: "image/jpeg",
+    };
+
+    const prelim = buildPreliminaryPlanSlots(req, seeds);
+    expect(prelim).toHaveLength(3);
+    expect(prelim.map((s) => s.slot)).toEqual([1, 2, 3]);
+    for (const item of prelim) {
+      expect(item.preliminaryLabel.length).toBeGreaterThanOrEqual(2);
+      expect(item.rawGeneIds).toHaveLength(6);
+    }
+
+    // Partial chunk: slot 1 is complete (even with escaped quotes & braces inside string), slot 2 is incomplete
+    const partialBuffer =
+      '```json\n{"proposals":[{"slot":1,"label":"暗金舞台","compiledPrompt":"Grade \\"{stage}\\" warm tungsten in 8K."},{"slot":2,"label":"银盐';
+    const step1 = extractCompletedProposalObjects(partialBuffer);
+    expect(step1.hasProposalsArray).toBe(true);
+    expect(step1.items).toHaveLength(1);
+    expect(step1.items[0].slot).toBe(1);
+
+    const finalized1 = finalizeSinglePlanProposal(req, step1.items[0], 0, seeds);
+    expect(finalized1.slot).toBe(1);
+    expect(finalized1.label).toBe("暗金舞台");
+    expect(finalized1.compiledPrompt).not.toMatch(/\b8K\b/i);
+    expect(finalized1.compiledPrompt).toMatch(/^Using Image 1/);
   });
 });

@@ -13,16 +13,23 @@ import type {
 } from "../../shared/contracts";
 import { ApiError, mutateRecipe } from "../api/client";
 import { aspectRatioToCss } from "../lib/aspect";
-import { exportMasterWithExif, type ExifMetadata } from "../lib/exif";
+import {
+  exportMasterWithExif,
+  formatExifBarLines,
+  type ExifMetadata,
+} from "../lib/exif";
 import { shareOrDownloadMaster } from "../lib/share";
 import { triggerTactileTick } from "../lib/tactile";
+import { ViewfinderHousing } from "./HardwareBezel";
 import {
   CheckIcon,
   CloseIcon,
+  DownloadTrayIcon,
   FilmRollIcon,
   LockIcon,
   SplitCurtainIcon,
   StarIcon,
+  TuneSlidersIcon,
 } from "./Icons";
 
 export interface MasterInspectV4Props {
@@ -62,6 +69,12 @@ function buildExportFilename(tier: RenderTier, exif?: ExifMetadata): string {
   return `marcphoto_${tier.toLowerCase()}_${suffix}.jpg`;
 }
 
+function extractShortExifDate(exif?: ExifMetadata): string | null {
+  if (!exif?.dateTimeOriginal) return null;
+  const match = exif.dateTimeOriginal.match(/^(\d{4})[:-](\d{2})[:-](\d{2})/);
+  return match ? `${match[1]}-${match[2]}-${match[3]}` : null;
+}
+
 export function MasterInspectV4({
   masterUrl,
   masterBlob,
@@ -83,6 +96,9 @@ export function MasterInspectV4({
   const [flashingRaw, setFlashingRaw] = useState(false);
   const [isSplitMode, setIsSplitMode] = useState(false);
   const [splitRatio, setSplitRatio] = useState(0.5);
+  const [masterDims, setMasterDims] = useState<{ w: number; h: number } | null>(
+    null
+  );
 
   const [recipeFormOpen, setRecipeFormOpen] = useState(false);
   const [recipeName, setRecipeName] = useState("");
@@ -189,20 +205,19 @@ export function MasterInspectV4({
     setFlashingRaw(false);
     setIsSplitMode(false);
     setSplitRatio(0.5);
+    setMasterDims(null);
     setRecipeFormOpen(false);
     setRecipeName("");
     setRecipeNotice(null);
     setExportStatus(null);
   }, [masterUrl]);
 
-  // Clean up timers on unmount
   useEffect(() => {
     return () => {
       clearHoldTimer();
     };
   }, []);
 
-  // Non-passive wheel zoom on the inspection stage
   useEffect(() => {
     const stageEl = stageRef.current;
     if (!stageEl) return;
@@ -275,10 +290,9 @@ export function MasterInspectV4({
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
-      // Ignore synthetic events where pointer capture is unavailable
+      // Ignore synthetic events
     }
 
-    // Multi-touch pinch: cancel press-and-hold timer immediately
     if (pointersRef.current.size > 1) {
       clearHoldTimer();
       setFlashingRaw(false);
@@ -296,7 +310,6 @@ export function MasterInspectV4({
       return;
     }
 
-    // Single pointer in split-curtain mode: horizontal drag moves curtain
     if (isSplitModeRef.current && rawUrl) {
       clearHoldTimer();
       setFlashingRaw(false);
@@ -312,7 +325,6 @@ export function MasterInspectV4({
       return;
     }
 
-    // Default single pointer: arm press-and-hold (canceled on move > 8px or pinch)
     clearHoldTimer();
     singleGestureRef.current = {
       pointerId: event.pointerId,
@@ -344,7 +356,6 @@ export function MasterInspectV4({
       });
     }
 
-    // Active pinch zoom
     if (pointersRef.current.size > 1 && pinchRef.current) {
       clearHoldTimer();
       setFlashingRaw(false);
@@ -530,29 +541,38 @@ export function MasterInspectV4({
 
   const aspectCss = aspectRatioToCss(aspectRatio);
   const splitPercent = `${(splitRatio * 100).toFixed(2)}%`;
+  const splitPctInt = Math.round(splitRatio * 100);
+  const exifLines = exif ? formatExifBarLines(exif, aspectRatio) : null;
+  const shortDate = extractShortExifDate(exif);
 
   return (
     <main className="darkroom-shell h-[100dvh] w-full overflow-hidden">
-      {/* Top Optical Header + Comparison / Recipe Strip */}
-      <header className="shrink-0 border-b border-[var(--border-hairline)] bg-[var(--bg-void)]">
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2">
+      {/* Top Anodized Camera-Back Header */}
+      <header className="leica-deck shrink-0 border-b border-[#25252C]">
+        <div className="flex items-center justify-between gap-2 px-3 py-2">
           <div className="flex min-w-0 items-center gap-2">
             <span
               aria-hidden="true"
-              className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--accent-red)]"
+              className="leica-led-red inline-block h-2.5 w-2.5 shrink-0 rounded-full"
             />
-            <span className="font-optic shrink-0 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-primary)] uppercase">
+            <span className="font-optic shrink-0 text-[12px] font-semibold tracking-[0.14em] text-[var(--ink-primary)] uppercase">
               V4 · MASTER
             </span>
-            <span className="font-optic shrink-0 rounded-[2px] border border-[var(--accent-amber)]/55 bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--accent-amber)]">
+            <span className="font-optic shrink-0 rounded-[3px] border border-[var(--accent-amber)]/55 bg-[#251E12] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-amber)]">
               {tier}
-            </span>
-            <span className="truncate text-[12px] text-[var(--ink-primary)]">
-              {proposal?.label ?? "历史母版"}
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="min-w-0 text-right">
+              <p className="truncate text-[12px] font-medium leading-tight text-[var(--ink-primary)]">
+                {proposal?.label ?? "历史母版"}
+              </p>
+              <p className="font-optic text-[8.5px] tracking-[0.14em] text-[var(--ink-muted)] uppercase">
+                MASTER INSPECTION
+              </p>
+            </div>
+
             {onOpenDrawer ? (
               <button
                 type="button"
@@ -562,10 +582,9 @@ export function MasterInspectV4({
                 }}
                 aria-label="胶卷与配方盒"
                 title="胶卷与配方盒"
-                className="flex h-8 cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11.5px] text-[var(--ink-muted)] transition-colors hover:border-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                className="leica-btn flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
               >
                 <FilmRollIcon size={14} />
-                <span className="hidden sm:inline">配方盒</span>
               </button>
             ) : null}
 
@@ -574,26 +593,27 @@ export function MasterInspectV4({
               onClick={onLockDarkroom}
               aria-label="锁定暗房"
               title="锁定暗房"
-              className="flex h-8 cursor-pointer items-center gap-1 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2 text-[11.5px] text-[var(--ink-muted)] transition-colors hover:border-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              className="leica-btn flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
               <LockIcon size={13} />
-              <span className="sr-only sm:not-sr-only">锁定暗房</span>
             </button>
           </div>
         </div>
 
-        {/* Sub-toolbar: Split Curtain Switch + Save Recipe + 1x/4x Zoom Readout */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 py-1.5">
+        {/* Sub-toolbar: Split Curtain Pill + Recessed 1.0x/4x Readout + Brass Save Recipe */}
+        <div className="flex items-center justify-between gap-2 border-t border-[#202026] bg-[#101013] px-3 py-1.5">
           <label
             htmlFor={splitSwitchId}
-            className={`flex h-8 items-center gap-2 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-void)] px-2.5 text-[11.5px] ${
-              rawUrl
-                ? "cursor-pointer text-[var(--ink-primary)]"
-                : "cursor-not-allowed text-[var(--ink-muted)] opacity-55"
+            className={`flex h-8 shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[11.5px] font-medium transition-colors ${
+              !rawUrl
+                ? "leica-btn cursor-not-allowed text-[var(--ink-muted)] opacity-50"
+                : isSplitMode
+                  ? "leica-btn-brass cursor-pointer"
+                  : "leica-btn cursor-pointer text-[var(--accent-amber)]"
             }`}
           >
-            <SplitCurtainIcon size={14} className="text-[var(--accent-amber)]" />
-            <span>拉帘对比模式</span>
+            <SplitCurtainIcon size={14} />
+            <span>拉帘对比</span>
             <input
               id={splitSwitchId}
               type="checkbox"
@@ -604,46 +624,47 @@ export function MasterInspectV4({
                 handleToggleSplitMode(e.currentTarget.checked, e.currentTarget)
               }
               aria-label="拉帘对比模式"
+              className="sr-only"
             />
           </label>
 
-          <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => toggleQuickZoom()}
+            aria-label={scale > 1.05 ? "恢复 1× 全图视图" : "快速放大至 4×"}
+            className={`leica-oled font-optic relative flex h-8 shrink-0 cursor-pointer flex-col items-center justify-center overflow-hidden rounded-[5px] px-3 text-[11px] tracking-[0.04em] transition-colors ${
+              scale > 1.05
+                ? "border-[var(--accent-amber)] text-[var(--accent-amber)]"
+                : "text-[var(--ink-primary)] hover:border-[var(--accent-amber)]/65"
+            }`}
+          >
+            <span>{scale > 1.05 ? `${scale.toFixed(1)}× / 1×` : "1.0× / 4×"}</span>
+            <span
+              aria-hidden="true"
+              className="leica-ruler-h pointer-events-none absolute inset-x-1 bottom-0 h-1 opacity-55"
+            />
+          </button>
+
+          {proposal ? (
             <button
               type="button"
-              onClick={() => toggleQuickZoom()}
-              aria-label={scale > 1.05 ? "恢复 1× 全图视图" : "快速放大至 4×"}
-              className={`font-optic flex h-8 cursor-pointer items-center rounded-[2px] border px-2 text-[11px] tracking-[0.04em] transition-colors ${
-                scale > 1.05
-                  ? "border-[var(--accent-amber)] bg-[var(--accent-amber)]/15 text-[var(--accent-amber)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-void)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-              }`}
+              onClick={handleOpenRecipeForm}
+              aria-expanded={recipeFormOpen}
+              className="leica-btn-brass flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-2.5 text-[11.5px] font-medium"
             >
-              {scale > 1.05 ? `${scale.toFixed(1)}× / 1×` : "1× / 4×"}
+              <StarIcon size={13} filled />
+              <span>存为暗房配方</span>
             </button>
-
-            {proposal ? (
-              <button
-                type="button"
-                onClick={handleOpenRecipeForm}
-                aria-expanded={recipeFormOpen}
-                className={`flex h-8 cursor-pointer items-center gap-1 rounded-[2px] border px-2.5 text-[11.5px] font-medium transition-colors ${
-                  recipeFormOpen
-                    ? "border-[var(--accent-amber)] bg-[var(--accent-amber)]/15 text-[var(--accent-amber)]"
-                    : "border-[var(--accent-amber)]/55 bg-[var(--bg-void)] text-[var(--accent-amber)] hover:border-[var(--accent-amber)]"
-                }`}
-              >
-                <StarIcon size={13} filled />
-                <span>存为暗房配方</span>
-              </button>
-            ) : null}
-          </div>
+          ) : (
+            <span className="w-8 shrink-0" />
+          )}
         </div>
 
         {/* Inline Save Recipe Form */}
         {proposal && recipeFormOpen ? (
           <form
             onSubmit={(e) => void handleSaveRecipeSubmit(e)}
-            className="flex items-center gap-2 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-2"
+            className="flex items-center gap-2 border-t border-[#25252C] bg-[#16161B] px-3 py-2"
           >
             <input
               type="text"
@@ -654,12 +675,12 @@ export function MasterInspectV4({
               autoFocus
               placeholder="输入配方名称（如 暗金舞台胶片）"
               aria-label="暗房配方名称"
-              className="h-8 min-w-0 flex-1 rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-void)] px-2.5 text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/75 focus:border-[var(--accent-amber)] focus:outline-none"
+              className="leica-oled h-8 min-w-0 flex-1 rounded-[4px] px-2.5 text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/75 focus:border-[var(--accent-amber)] focus:outline-none"
             />
             <button
               type="submit"
               disabled={savingRecipe || !recipeName.trim()}
-              className="flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-[2px] bg-[var(--accent-amber)] px-3 text-[12px] font-medium text-[#0B0B0C] transition-opacity hover:opacity-90 disabled:opacity-45"
+              className="leica-brass-plate flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-[4px] px-3 text-[12px] font-semibold disabled:opacity-45"
             >
               <CheckIcon size={13} />
               <span>{savingRecipe ? "保存中…" : "保存"}</span>
@@ -668,7 +689,7 @@ export function MasterInspectV4({
               type="button"
               onClick={() => setRecipeFormOpen(false)}
               aria-label="取消保存配方"
-              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-void)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              className="leica-btn flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
               <CloseIcon size={14} />
             </button>
@@ -680,10 +701,10 @@ export function MasterInspectV4({
           <div
             role={recipeNotice.kind === "error" ? "alert" : "status"}
             aria-live="polite"
-            className={`flex items-center justify-between gap-2 border-t px-3.5 py-1.5 text-[11.5px] ${
+            className={`flex items-center justify-between gap-2 border-t px-3 py-1.5 text-[11.5px] ${
               recipeNotice.kind === "error"
-                ? "border-[var(--accent-red)]/40 bg-[var(--accent-red)]/10 text-[var(--ink-primary)]"
-                : "border-[var(--accent-amber)]/35 bg-[var(--bg-surface)] text-[var(--accent-amber)]"
+                ? "border-[var(--accent-red)]/45 bg-[var(--accent-red)]/12 text-[var(--ink-primary)]"
+                : "border-[var(--accent-amber)]/35 bg-[#19150E] text-[var(--accent-amber)]"
             }`}
           >
             <span className="truncate">{recipeNotice.text}</span>
@@ -691,7 +712,7 @@ export function MasterInspectV4({
               type="button"
               onClick={() => setRecipeNotice(null)}
               aria-label="关闭配方提示"
-              className="shrink-0 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              className="shrink-0 cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
               <CloseIcon size={13} />
             </button>
@@ -699,7 +720,36 @@ export function MasterInspectV4({
         ) : null}
       </header>
 
-      {/* Master Inspection Stage: touch-action: none, 1x-4x zoom/pan, hold-to-RAW, split curtain */}
+      {/* Thin Engraved EXIF Strip */}
+      {exifLines ? (
+        <div className="shrink-0 px-3 pt-1.5">
+          <div className="leica-oled space-y-0.5 rounded-[4px] px-2.5 py-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-optic truncate text-[10px] text-[var(--accent-amber)]/90">
+                {exifLines.primary}
+              </span>
+              <span className="font-optic shrink-0 rounded-[2px] border border-[var(--accent-amber)]/50 bg-[#1B160D] px-1 text-[9.5px] text-[var(--accent-amber)]">
+                {aspectRatio}
+              </span>
+            </div>
+            {exifLines.secondary ? (
+              <div className="font-optic flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[9.5px] leading-tight text-[var(--ink-muted)]">
+                {exifLines.secondary
+                  .split(" · ")
+                  .filter((part) => part !== aspectRatio)
+                  .map((part, idx) => (
+                    <span key={`${part}-${idx}`} className="whitespace-nowrap">
+                      {idx > 0 ? "· " : ""}
+                      {part}
+                    </span>
+                  ))}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Master Inspection Stage inside Stepped Metal Viewfinder */}
       <section
         ref={stageRef}
         aria-label="母版放大细审与原片对照舞台"
@@ -708,119 +758,145 @@ export function MasterInspectV4({
         onPointerUp={handleStagePointerEnd}
         onPointerCancel={handleStagePointerEnd}
         onContextMenu={(e) => e.preventDefault()}
-        className="relative min-h-0 flex-1 touch-none select-none overflow-hidden bg-[var(--bg-void)]"
+        className="relative flex min-h-0 flex-1 touch-none select-none flex-col overflow-hidden px-3 py-2"
       >
-        <div className="absolute inset-2.5 flex items-center justify-center overflow-hidden">
-          <div
-            ref={frameRef}
-            style={{
-              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`,
-              transformOrigin: "center center",
-            }}
-            className="relative flex max-h-full max-w-full items-center justify-center will-change-transform"
-          >
-            {/* Master Layer */}
-            <img
-              src={masterUrl}
-              alt={`${proposal?.label ?? "母版"} ${tier} 成片`}
-              draggable={false}
-              style={{ aspectRatio: aspectCss }}
-              className={`block max-h-full max-w-full rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] object-contain [-webkit-touch-callout:none] ${
-                !isSplitMode && flashingRaw && rawUrl ? "opacity-0" : "opacity-100"
-              }`}
-            />
-
-            {/* Pixel-Aligned Image 1 Original Layer (shared pan/zoom & aspectRatio frame) */}
-            {rawUrl ? (
+        <ViewfinderHousing>
+          <div className="flex h-full w-full items-center justify-center overflow-hidden">
+            <div
+              ref={frameRef}
+              style={{
+                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`,
+                transformOrigin: "center center",
+              }}
+              className="relative flex max-h-full max-w-full items-center justify-center will-change-transform"
+            >
+              {/* Master Layer */}
               <img
-                src={rawUrl}
-                alt="Image 1 原始底片"
+                src={masterUrl}
+                alt={`${proposal?.label ?? "母版"} ${tier} 成片`}
                 draggable={false}
-                style={{
-                  aspectRatio: aspectCss,
-                  clipPath: isSplitMode
-                    ? `inset(0 ${((1 - splitRatio) * 100).toFixed(2)}% 0 0)`
-                    : undefined,
+                onLoad={(e) => {
+                  const img = e.currentTarget;
+                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    setMasterDims({ w: img.naturalWidth, h: img.naturalHeight });
+                  }
                 }}
-                className={`pointer-events-none absolute inset-0 h-full w-full rounded-[2px] border bg-[var(--bg-surface)] object-contain [-webkit-touch-callout:none] ${
-                  isSplitMode
-                    ? "border-[var(--border-hairline)] opacity-100"
-                    : flashingRaw
-                      ? "border-[var(--accent-amber)]/70 opacity-100"
-                      : "border-transparent opacity-0"
+                style={{ aspectRatio: aspectCss }}
+                className={`block max-h-full max-w-full rounded-[2px] border border-[#2B2B33] bg-[#0B0B0E] object-contain [-webkit-touch-callout:none] ${
+                  !isSplitMode && flashingRaw && rawUrl ? "opacity-0" : "opacity-100"
                 }`}
               />
-            ) : null}
 
-            {/* Split-Curtain Vertical Hairline Divider */}
-            {isSplitMode && rawUrl ? (
-              <div
-                aria-hidden="true"
-                style={{ left: splitPercent }}
-                className="pointer-events-none absolute inset-y-0 z-10 -translate-x-1/2"
-              >
-                <div
-                  style={{ transform: `scaleX(${1 / scale})` }}
-                  className="h-full w-px bg-[var(--accent-amber)] shadow-[0_0_8px_rgba(0,0,0,0.85)]"
+              {/* Pixel-Aligned Image 1 Original Layer */}
+              {rawUrl ? (
+                <img
+                  src={rawUrl}
+                  alt="Image 1 原始底片"
+                  draggable={false}
+                  style={{
+                    aspectRatio: aspectCss,
+                    clipPath: isSplitMode
+                      ? `inset(0 ${((1 - splitRatio) * 100).toFixed(2)}% 0 0)`
+                      : undefined,
+                  }}
+                  className={`pointer-events-none absolute inset-0 h-full w-full rounded-[2px] border bg-[#0B0B0E] object-contain [-webkit-touch-callout:none] ${
+                    isSplitMode
+                      ? "border-[#2B2B33] opacity-100"
+                      : flashingRaw
+                        ? "border-[var(--accent-amber)]/75 opacity-100"
+                        : "border-transparent opacity-0"
+                  }`}
                 />
-                <div
-                  style={{ transform: `translate(-50%, -50%) scale(${1 / scale})` }}
-                  className="font-optic absolute left-1/2 top-1/2 flex h-7 w-7 items-center justify-center rounded-full border border-[var(--accent-amber)] bg-[#0B0B0C]/90 text-[11px] text-[var(--accent-amber)] shadow-md"
-                >
-                  ⇄
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </div>
+              ) : null}
 
-        {/* Stage Overlay Badges (unscaled HUD) */}
-        {isSplitMode && rawUrl ? (
-          <>
-            <span className="font-optic pointer-events-none absolute left-4 top-4 rounded-[2px] border border-[var(--border-hairline)] bg-[#0B0B0C]/82 px-2 py-0.5 text-[10.5px] tracking-[0.08em] text-[var(--ink-primary)] backdrop-blur-xs">
-              原图
-            </span>
-            <span className="font-optic pointer-events-none absolute right-4 top-4 rounded-[2px] border border-[var(--accent-amber)]/55 bg-[#0B0B0C]/82 px-2 py-0.5 text-[10.5px] tracking-[0.08em] text-[var(--accent-amber)] backdrop-blur-xs">
-              成片
-            </span>
-            <span className="font-optic pointer-events-none absolute bottom-3.5 left-1/2 -translate-x-1/2 rounded-[2px] bg-[#0B0B0C]/75 px-2 py-0.5 text-[10px] tracking-[0.06em] text-[var(--ink-muted)] backdrop-blur-xs">
-              左右拖动拉帘对比
-            </span>
-          </>
-        ) : (
-          <>
-            <span
-              className={`font-optic pointer-events-none absolute left-4 top-4 rounded-[2px] px-2 py-0.5 text-[10.5px] tracking-[0.1em] backdrop-blur-xs ${
-                flashingRaw
-                  ? "border border-[var(--accent-amber)] bg-[#0B0B0C]/90 text-[var(--accent-amber)]"
-                  : "bg-[#0B0B0C]/75 text-[var(--ink-primary)]"
-              }`}
-            >
-              {flashingRaw ? "00 RAW · 原图" : `${tier} · 成片`}
-            </span>
-            <span className="font-optic pointer-events-none absolute right-4 top-4 rounded-[2px] bg-[#0B0B0C]/75 px-2 py-0.5 text-[10.5px] tracking-[0.08em] text-[var(--accent-amber)] backdrop-blur-xs">
-              {scale.toFixed(1)}×
-            </span>
-            <span className="font-optic pointer-events-none absolute bottom-3.5 right-4 rounded-[2px] bg-[#0B0B0C]/72 px-2 py-0.5 text-[10px] tracking-[0.05em] text-[var(--ink-muted)] backdrop-blur-xs">
-              双指/滚轮缩放 · 双击 {scale > 1.05 ? "1×" : "4×"}
-              {rawUrl ? " · 按住看原图" : ""}
-            </span>
-          </>
-        )}
+              {/* Split-Curtain Vertical Brass Divider + Central Knob + Split Readout */}
+              {isSplitMode && rawUrl ? (
+                <div
+                  aria-hidden="true"
+                  style={{ left: splitPercent }}
+                  className="pointer-events-none absolute inset-y-0 z-10 -translate-x-1/2"
+                >
+                  <div
+                    style={{ transform: `scaleX(${1 / scale})` }}
+                    className="h-full w-[1.5px] bg-[var(--accent-amber)] shadow-[0_0_8px_rgba(0,0,0,0.9)]"
+                  />
+                  <div
+                    style={{ transform: `translate(-50%, -50%) scale(${1 / scale})` }}
+                    className="leica-brass-plate font-optic absolute left-1/2 top-1/2 flex h-8 w-8 items-center justify-center rounded-full text-[12px] font-bold shadow-lg"
+                  >
+                    ⇄
+                  </div>
+                  <div
+                    style={{
+                      transform: `translate(-50%, 0) scale(${1 / scale})`,
+                    }}
+                    className="font-optic absolute left-1/2 top-[59%] whitespace-nowrap rounded-[3px] border border-[var(--accent-amber)]/50 bg-[#09090B]/88 px-1.5 py-0.5 text-[9.5px] tracking-[0.06em] text-[var(--accent-amber)]"
+                  >
+                    {splitPctInt}% | SPLIT
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Stage Overlay HUD */}
+          {isSplitMode && rawUrl ? (
+            <>
+              <span className="font-optic pointer-events-none absolute left-3 top-3 rounded-[3px] border border-[#34343D] bg-[#09090B]/85 px-2 py-0.5 text-[10px] tracking-[0.08em] text-[var(--ink-primary)] backdrop-blur-xs">
+                原图
+              </span>
+              <span className="font-optic pointer-events-none absolute right-3 top-3 rounded-[3px] border border-[var(--accent-amber)]/55 bg-[#09090B]/85 px-2 py-0.5 text-[10px] tracking-[0.08em] text-[var(--accent-amber)] backdrop-blur-xs">
+                成片
+              </span>
+              <span className="font-optic pointer-events-none absolute bottom-3 left-3 rounded-[3px] bg-[#09090B]/80 px-2 py-0.5 text-[9.5px] tracking-[0.04em] text-[var(--ink-muted)] backdrop-blur-xs">
+                左右拖动拉帘对比
+              </span>
+              {masterDims ? (
+                <span className="font-optic pointer-events-none absolute bottom-3 right-3 rounded-[3px] border border-[#2F2F37] bg-[#09090B]/85 px-2 py-0.5 text-[9.5px] text-[var(--ink-primary)] backdrop-blur-xs">
+                  {tier} · {masterDims.w}×{masterDims.h}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <span
+                className={`font-optic pointer-events-none absolute left-3 top-3 rounded-[3px] px-2 py-0.5 text-[10px] tracking-[0.08em] backdrop-blur-xs ${
+                  flashingRaw
+                    ? "border border-[var(--accent-amber)] bg-[#09090B]/92 text-[var(--accent-amber)]"
+                    : "border border-[#2F2F37] bg-[#09090B]/80 text-[var(--ink-primary)]"
+                }`}
+              >
+                {flashingRaw ? "00 RAW · 原图" : `${tier} · 成片`}
+              </span>
+              <span className="font-optic pointer-events-none absolute right-3 top-3 rounded-[3px] border border-[#2F2F37] bg-[#09090B]/80 px-2 py-0.5 text-[10px] tracking-[0.06em] text-[var(--accent-amber)] backdrop-blur-xs">
+                {scale.toFixed(1)}×
+              </span>
+              <span className="font-optic pointer-events-none absolute bottom-3 right-3 rounded-[3px] border border-[#2F2F37] bg-[#09090B]/80 px-2 py-0.5 text-[9.5px] tracking-[0.04em] text-[var(--ink-muted)] backdrop-blur-xs">
+                双指/滚轮缩放 · 双击 {scale > 1.05 ? "1×" : "4×"}
+                {rawUrl ? " · 按住看原图" : ""}
+              </span>
+              {masterDims ? (
+                <span className="font-optic pointer-events-none absolute bottom-3 left-3 rounded-[3px] border border-[#2F2F37] bg-[#09090B]/80 px-2 py-0.5 text-[9.5px] text-[var(--ink-primary)] backdrop-blur-xs">
+                  {tier} · {masterDims.w}×{masterDims.h}
+                </span>
+              ) : null}
+            </>
+          )}
+        </ViewfinderHousing>
       </section>
 
-      {/* Bottom Export & Flow Bar */}
-      <footer className="shrink-0 space-y-2 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3.5 pb-3.5 pt-2.5">
+      {/* Bottom Export & Flow Deck */}
+      <footer className="leica-deck shrink-0 space-y-2 border-t border-[#25252C] px-3 pb-3 pt-2">
         {exportStatus ? (
           <div
             role={exportStatus.kind === "error" ? "alert" : "status"}
             aria-live="polite"
-            className={`flex items-center justify-between gap-2 rounded-[2px] border px-2.5 py-1.5 text-[12px] ${
+            className={`flex items-center justify-between gap-2 rounded-[5px] border px-2.5 py-1.5 text-[11.5px] ${
               exportStatus.kind === "error"
-                ? "border-[var(--accent-red)]/50 bg-[var(--accent-red)]/10 text-[var(--ink-primary)]"
+                ? "border-[var(--accent-red)]/55 bg-[var(--accent-red)]/12 text-[var(--ink-primary)]"
                 : exportStatus.kind === "success"
-                  ? "border-[var(--accent-amber)]/45 bg-[var(--bg-void)] text-[var(--accent-amber)]"
-                  : "border-[var(--border-hairline)] bg-[var(--bg-void)] text-[var(--ink-muted)]"
+                  ? "border-[var(--accent-amber)]/50 bg-[#19150E] text-[var(--accent-amber)]"
+                  : "border-[#2D2D36] bg-[#0F0F13] text-[var(--ink-muted)]"
             }`}
           >
             <span className="truncate">{exportStatus.text}</span>
@@ -828,7 +904,7 @@ export function MasterInspectV4({
               type="button"
               onClick={() => setExportStatus(null)}
               aria-label="关闭导出状态"
-              className="shrink-0 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              className="shrink-0 cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
               <CloseIcon size={13} />
             </button>
@@ -839,9 +915,15 @@ export function MasterInspectV4({
           type="button"
           disabled={exporting}
           onClick={() => void handleExportMaster()}
-          className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-[2px] bg-[var(--accent-red)] px-4 text-[14px] font-medium tracking-[0.05em] text-[var(--ink-primary)] shadow-[0_8px_24px_rgba(226,35,26,0.28)] transition-opacity hover:opacity-92 active:opacity-85 disabled:cursor-wait disabled:opacity-65"
+          className="leica-ruby-bar flex h-12 w-full cursor-pointer flex-col items-center justify-center rounded-[6px] px-4 text-[var(--ink-primary)] transition-opacity hover:opacity-92 active:opacity-85 disabled:cursor-wait disabled:opacity-65"
         >
-          <span>{exporting ? "正在写入 EXIF 并导出…" : "存入系统相册"}</span>
+          <span className="flex items-center gap-1.5 text-[14px] font-semibold tracking-[0.04em]">
+            <DownloadTrayIcon size={15} />
+            <span>{exporting ? "正在写入 EXIF 并导出…" : "存入系统相册"}</span>
+          </span>
+          <span className="font-optic text-[9.5px] tracking-[0.06em] text-white/80">
+            EXIF 原位焊回 · {shortDate ?? "LOCAL METADATA"}
+          </span>
         </button>
 
         <div className="grid grid-cols-2 gap-2">
@@ -858,9 +940,10 @@ export function MasterInspectV4({
                 ? "返回 V3 细审台继续基于 00 RAW 微调"
                 : "该历史记录缺少原始底片，无法继续微调"
             }
-            className="h-10 cursor-pointer rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--accent-amber)] disabled:cursor-not-allowed disabled:opacity-45"
+            className="leica-btn flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-[5px] px-3 text-[12.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-amber)] disabled:cursor-not-allowed disabled:opacity-45"
           >
-            继续微调
+            <TuneSlidersIcon size={14} />
+            <span>继续微调</span>
           </button>
 
           <button
@@ -869,7 +952,7 @@ export function MasterInspectV4({
               triggerTactileTick();
               onNextPhoto();
             }}
-            className="h-10 cursor-pointer rounded-[2px] border border-[var(--border-hairline)] bg-[var(--bg-void)] px-3 text-[12.5px] text-[var(--ink-primary)] transition-colors hover:border-[var(--ink-muted)]"
+            className="leica-btn flex h-10 cursor-pointer items-center justify-center rounded-[5px] px-3 text-[12.5px] text-[var(--ink-primary)]"
           >
             修下一张
           </button>

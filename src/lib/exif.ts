@@ -510,16 +510,32 @@ async function decodeMasterBlob(blob: Blob): Promise<DecodedExportImage> {
   }
 }
 
-function dataUrlToUint8Array(dataUrl: string): Uint8Array<ArrayBuffer> {
+async function dataUrlToUint8Array(dataUrl: string): Promise<Uint8Array<ArrayBuffer>> {
+  const fromBase64 = (
+    Uint8Array as unknown as {
+      fromBase64?: (b64: string) => Uint8Array<ArrayBuffer>;
+    }
+  ).fromBase64;
+  if (typeof fromBase64 === "function") {
+    const commaIdx = dataUrl.indexOf(",");
+    const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+    return fromBase64(base64);
+  }
+  if (typeof fetch === "function") {
+    try {
+      const resp = await fetch(dataUrl);
+      if (resp.ok) {
+        const buf = await resp.arrayBuffer();
+        return new Uint8Array(buf);
+      }
+    } catch {
+      // Fallback below if restricted data URL fetch
+    }
+  }
   const commaIdx = dataUrl.indexOf(",");
   const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
   const binary = atob(base64);
-  const buffer = new ArrayBuffer(binary.length);
-  const bytes = new Uint8Array(buffer);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
+  return Uint8Array.from(binary, (c) => c.charCodeAt(0));
 }
 
 export async function exportMasterWithExif(
@@ -548,7 +564,7 @@ export async function exportMasterWithExif(
     const exifDict = buildExifDict(exif, decoded.width, decoded.height);
     const exifBytes = piexif.dump(exifDict);
     const weldedDataUrl = piexif.insert(exifBytes, jpegDataUrl);
-    const jpegBytes = dataUrlToUint8Array(weldedDataUrl);
+    const jpegBytes = await dataUrlToUint8Array(weldedDataUrl);
 
     return new File([jpegBytes], safeFilename, {
       type: "image/jpeg",

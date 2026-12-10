@@ -270,3 +270,83 @@ export function MicIcon({ size = 18, ...props }: OpticalIconProps) {
     </svg>
   );
 }
+
+export function DownloadTrayIcon({ size = 18, ...props }: OpticalIconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      <path d="M12 4v11" />
+      <path d="M7.5 10.5L12 15l4.5-4.5" />
+      <path d="M4.5 16.5v2.25A1.75 1.75 0 0 0 6.25 20.5h11.5a1.75 1.75 0 0 0 1.75-1.75V16.5" />
+    </svg>
+  );
+}
+
+export function TuneSlidersIcon({ size = 18, ...props }: OpticalIconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      <path d="M4 7h7m5 0h4" />
+      <circle cx="13.5" cy="7" r="2" />
+      <path d="M4 12h4m5 0h7" />
+      <circle cx="10.5" cy="12" r="2" />
+      <path d="M4 17h9m5 0h2" />
+      <circle cx="15.5" cy="17" r="2" />
+    </svg>
+  );
+}
+
+export function ShutterIrisSvg({ size = 64, ...props }: OpticalIconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 100 100"
+      fill="none"
+      aria-hidden="true"
+      {...props}
+    >
+      <circle
+        cx="50"
+        cy="50"
+        r="46"
+        stroke="currentColor"
+        strokeWidth="1"
+        strokeDasharray="1.5 3.5"
+        opacity="0.65"
+      />
+      <circle cx="50" cy="50" r="39" stroke="currentColor" strokeWidth="1.2" opacity="0.9" />
+      <circle cx="50" cy="50" r="23" stroke="currentColor" strokeWidth="1" opacity="0.55" />
+      <g stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" opacity="0.92">
+        <path d="M50 13 L68 38" />
+        <path d="M76 24 L69 55" />
+        <path d="M87 50 L62 68" />
+        <path d="M76 76 L45 69" />
+        <path d="M50 87 L32 62" />
+        <path d="M24 76 L31 45" />
+        <path d="M13 50 L38 32" />
+        <path d="M24 24 L55 31" />
+      </g>
+    </svg>
+  );
+}

@@ -2,17 +2,21 @@
 
 :root {
   color-scheme: dark;
-  --bg-void: #0B0B0C;
-  --bg-surface: #161618;
-  --bg-elevated: #1E1E22;
-  --border-hairline: #28282D;
+  --bg-void: #09090B;
+  --bg-plate: #121215;
+  --bg-surface: #161619;
+  --bg-elevated: #202025;
+  --bg-oled: #060608;
+  --border-hairline: #27272D;
+  --border-chamfer: rgba(255, 255, 255, 0.075);
   --ink-primary: #F3F2EE;
-  --ink-muted: #8E8C86;
-  --accent-amber: #E5A93C;
-  --accent-red: #E2231A;
+  --ink-muted: #939089;
+  --accent-amber: #E8AD42;
+  --accent-amber-dim: #9C7228;
+  --accent-red: #D9231A;
 
-  --font-mono-optic: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
-  --font-sans-ui: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+  --font-mono-optic: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --font-sans-ui: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
 
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -61,6 +65,8 @@ body {
   display: flex;
   flex-direction: column;
   background-color: var(--bg-void);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.022) 0.7px, transparent 0);
+  background-size: 4px 4px;
   color: var(--ink-primary);
 }
 
@@ -78,13 +84,133 @@ body {
   display: none;
 }
 
+/* Leica precision stepped anodized metal hardware primitives (cand-a) */
+.leica-deck {
+  background: linear-gradient(180deg, #17171B 0%, #101013 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.075),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.85);
+}
+
+.leica-btn {
+  background: linear-gradient(180deg, #24242A 0%, #16161A 100%);
+  border: 1px solid #303038;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+.leica-btn:hover:not(:disabled) {
+  border-color: #464652;
+  background: linear-gradient(180deg, #2A2A31 0%, #19191E 100%);
+}
+
+.leica-btn-brass {
+  background: linear-gradient(180deg, #2D2516 0%, #1B160E 100%);
+  border: 1px solid rgba(232, 173, 66, 0.6);
+  color: var(--accent-amber);
+  box-shadow:
+    inset 0 1px 0 rgba(232, 173, 66, 0.24),
+    0 2px 8px rgba(0, 0, 0, 0.58);
+}
+
+.leica-btn-brass:hover:not(:disabled) {
+  border-color: var(--accent-amber);
+}
+
+.leica-brass-plate {
+  background: linear-gradient(180deg, #DFAC4C 0%, #BD862C 55%, #9A6B1F 100%);
+  border: 1px solid #F0C46C;
+  color: #141008;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 2px 6px rgba(0, 0, 0, 0.68);
+}
+
+.leica-oled {
+  background: #060608;
+  border: 1px solid #24242B;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.92),
+    0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.leica-bezel-frame {
+  background: linear-gradient(180deg, #16161A 0%, #0D0D10 100%);
+  border: 1px solid #2B2B33;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.8),
+    0 14px 36px rgba(0, 0, 0, 0.78);
+}
+
+.leica-ruby-shutter {
+  background: radial-gradient(circle at 34% 28%, #F04B42 0%, #D9231A 52%, #8F120C 100%);
+  box-shadow:
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.4),
+    inset 0 -3px 6px rgba(0, 0, 0, 0.58),
+    0 0 0 3px #121216,
+    0 0 0 4px #2F2F37,
+    0 6px 18px rgba(217, 35, 26, 0.34);
+}
+
+.leica-ruby-bar {
+  background: linear-gradient(180deg, #BA251D 0%, #8C1510 100%);
+  border: 1px solid #DE453D;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 6px 20px rgba(185, 28, 24, 0.35);
+}
+
+.leica-led-red {
+  background: radial-gradient(circle at 35% 35%, #FF6B62 0%, #D9231A 65%, #7A0E08 100%);
+  box-shadow:
+    0 0 0 2px #1C1C22,
+    0 0 0 3px #2D2D36,
+    0 0 9px rgba(217, 35, 26, 0.78);
+}
+
+.leica-ruler-h {
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(232, 173, 66, 0.48) 0 1px,
+      transparent 1px 6px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(232, 173, 66, 0.75) 0 1px,
+      transparent 1px 24px
+    );
+  background-size: 100% 4px, 100% 8px;
+  background-position: bottom left;
+  background-repeat: no-repeat;
+}
+
+.leica-ruler-v {
+  background-image:
+    repeating-linear-gradient(
+      180deg,
+      rgba(232, 173, 66, 0.42) 0 1px,
+      transparent 1px 6px
+    ),
+    repeating-linear-gradient(
+      180deg,
+      rgba(232, 173, 66, 0.72) 0 1px,
+      transparent 1px 24px
+    );
+  background-size: 4px 100%, 7px 100%;
+  background-position: top right;
+  background-repeat: no-repeat;
+}
+
 /* Visible accessible keyboard focus ring */
-:where(button, input, a, select, textarea, [tabindex]):focus-visible {
+:where(button, input:not(.no-inner-focus), a, select, textarea, [tabindex]):focus-visible {
   outline: 1.5px solid var(--accent-amber);
   outline-offset: 2px;
 }
 
-/* iOS 18 native <input type="checkbox" switch> + optical fallback for desktop/Chromium */
+/* Optical tactile switch fallback & rotary toggle support */
 input[type="checkbox"][switch],
 input[type="checkbox"].optic-switch {
   appearance: none;
@@ -116,7 +242,7 @@ input[type="checkbox"].optic-switch::before {
 
 input[type="checkbox"][switch]:checked,
 input[type="checkbox"].optic-switch:checked {
-  background-color: rgba(229, 169, 60, 0.18);
+  background-color: rgba(232, 173, 66, 0.18);
   border-color: var(--accent-amber);
 }
 

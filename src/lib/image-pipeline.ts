@@ -3,15 +3,19 @@ import { matchClosestAspectRatio } from "./aspect";
 import { readPhotoExif, type ExifMetadata } from "./exif";
 
 const MAX_WORKING_EDGE = 2048;
+const MAX_PROOF_EDGE = 1024;
 const MAX_PREVIEW_EDGE = 640;
 const WORKING_MAX_BYTES = 1_200_000;
+const PROOF_MAX_BYTES = 300_000;
 const WORKING_QUALITIES = [0.88, 0.82, 0.76, 0.70, 0.64];
+const PROOF_QUALITIES = [0.80, 0.72, 0.65, 0.58];
 const PREVIEW_QUALITY = 0.82;
 
 export interface PreparedMasterImage {
   workingBlob: Blob;
   workingBase64: string;
   workingObjectUrl: string;
+  proofBase64: string;
   previewBase64: string;
   mimeType: "image/jpeg";
   width: number;
@@ -24,6 +28,7 @@ export interface PreparedReferenceImage {
   workingBlob: Blob;
   workingBase64: string;
   workingObjectUrl: string;
+  proofBase64: string;
   previewBase64: string;
   mimeType: "image/jpeg";
   width: number;
@@ -211,10 +216,17 @@ export async function prepareWorkingMaster(file: File): Promise<PreparedMasterIm
       WORKING_QUALITIES,
       WORKING_MAX_BYTES
     );
+    const proof = await encodeScaledJpeg(
+      source,
+      MAX_PROOF_EDGE,
+      PROOF_QUALITIES,
+      PROOF_MAX_BYTES
+    );
     const preview = await encodeScaledJpeg(source, MAX_PREVIEW_EDGE, [PREVIEW_QUALITY]);
 
-    const [workingBase64, previewBase64] = await Promise.all([
+    const [workingBase64, proofBase64, previewBase64] = await Promise.all([
       blobToBase64(working.blob),
+      blobToBase64(proof.blob),
       blobToBase64(preview.blob),
     ]);
 
@@ -231,6 +243,7 @@ export async function prepareWorkingMaster(file: File): Promise<PreparedMasterIm
       workingBlob: working.blob,
       workingBase64,
       workingObjectUrl,
+      proofBase64,
       previewBase64,
       mimeType: "image/jpeg",
       width: working.width,
@@ -253,10 +266,17 @@ export async function prepareReferenceImage(file: File): Promise<PreparedReferen
       WORKING_QUALITIES,
       WORKING_MAX_BYTES
     );
+    const proof = await encodeScaledJpeg(
+      source,
+      MAX_PROOF_EDGE,
+      PROOF_QUALITIES,
+      PROOF_MAX_BYTES
+    );
     const preview = await encodeScaledJpeg(source, MAX_PREVIEW_EDGE, [PREVIEW_QUALITY]);
 
-    const [workingBase64, previewBase64] = await Promise.all([
+    const [workingBase64, proofBase64, previewBase64] = await Promise.all([
       blobToBase64(working.blob),
+      blobToBase64(proof.blob),
       blobToBase64(preview.blob),
     ]);
 
@@ -266,10 +286,51 @@ export async function prepareReferenceImage(file: File): Promise<PreparedReferen
       workingBlob: working.blob,
       workingBase64,
       workingObjectUrl,
+      proofBase64,
       previewBase64,
       mimeType: "image/jpeg",
       width: working.width,
       height: working.height,
+    };
+  } finally {
+    source.cleanup();
+  }
+}
+
+export async function restoreMasterFromBlob(
+  image1Blob: Blob,
+  exif: ExifMetadata,
+  aspectRatio: AspectRatio
+): Promise<PreparedMasterImage> {
+  const source = await decodeViaHtmlImage(image1Blob);
+  try {
+    const proof = await encodeScaledJpeg(
+      source,
+      MAX_PROOF_EDGE,
+      PROOF_QUALITIES,
+      PROOF_MAX_BYTES
+    );
+    const preview = await encodeScaledJpeg(source, MAX_PREVIEW_EDGE, [PREVIEW_QUALITY]);
+
+    const [workingBase64, proofBase64, previewBase64] = await Promise.all([
+      blobToBase64(image1Blob),
+      blobToBase64(proof.blob),
+      blobToBase64(preview.blob),
+    ]);
+
+    const workingObjectUrl = URL.createObjectURL(image1Blob);
+
+    return {
+      workingBlob: image1Blob,
+      workingBase64,
+      workingObjectUrl,
+      proofBase64,
+      previewBase64,
+      mimeType: "image/jpeg",
+      width: source.width,
+      height: source.height,
+      aspectRatio,
+      exif,
     };
   } finally {
     source.cleanup();

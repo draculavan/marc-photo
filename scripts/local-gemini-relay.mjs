@@ -6,6 +6,7 @@ const PORT = Number(process.env.PORT || 8788);
 const UPSTREAM_ORIGIN = "https://generativelanguage.googleapis.com";
 
 const server = createServer(async (req, res) => {
+  res.socket?.setNoDelay(true);
   const ac = new AbortController();
   res.on("close", () => {
     if (!res.writableEnded) ac.abort();
@@ -33,12 +34,40 @@ const server = createServer(async (req, res) => {
     const outHeaders = {};
     const contentType = upstream.headers.get("content-type");
     if (contentType) outHeaders["Content-Type"] = contentType;
+    if (contentType && contentType.includes("text/event-stream")) {
+      outHeaders["Cache-Control"] = "no-cache, no-store";
+      outHeaders["X-Accel-Buffering"] = "no";
+    }
     res.writeHead(upstream.status, outHeaders);
+    res.flushHeaders?.();
 
     if (upstream.body) {
-      const nodeStream = Readable.fromWeb(upstream.body);
-      nodeStream.on("error", () => res.destroy());
-      nodeStream.pipe(res);
+      const reader = upstream.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0 && !res.destroyed) {
+            const ok = res.write(value);
+            if (!ok) {
+              await new Promise((resolve) => res.once("drain", resolve));
+            }
+          }
+        }
+      } catch (streamErr) {
+        if (!ac.signal.aborted) {
+          res.destroy(streamErr instanceof Error ? streamErr : undefined);
+        }
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          // ignore
+        }
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+      }
     } else {
       res.end();
     }

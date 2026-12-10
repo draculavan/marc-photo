@@ -10,22 +10,24 @@ import {
   getStoredPasscode,
   isAbortError,
   isUnauthorizedError,
-  planDirector,
-  renderDirector,
+  planDirectorStream,
+  renderDirectorStream,
   setOnUnauthorized,
   verifyPasscode,
   type RenderResult,
 } from "./api/client";
 import { ContactSheetV2, type ProofTilesMap } from "./components/ContactSheetV2";
 import { DrawerD1, type DrawerTab } from "./components/DrawerD1";
-import { ApertureIcon } from "./components/Icons";
+import { ShutterApertureSpinner } from "./components/HardwareBezel";
 import { MasterInspectV4 } from "./components/MasterInspectV4";
 import { PasscodeGateV0 } from "./components/PasscodeGateV0";
 import { ProofBenchV3 } from "./components/ProofBenchV3";
+import { TelemetryBar, type TelemetryStageData } from "./components/TelemetryBar";
 import { ViewfinderV1, type QuadrantPill } from "./components/ViewfinderV1";
 import type { ExifMetadata } from "./lib/exif";
 import { saveFilmRoll, type FilmRollRecord } from "./lib/history-db";
 import {
+  restoreMasterFromBlob,
   revokeObjectUrlSafe,
   type PreparedMasterImage,
   type PreparedReferenceImage,
@@ -55,88 +57,16 @@ interface V4State {
   exif?: ExifMetadata;
 }
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== "string") {
-        reject(new Error("底片 Base64 读取失败"));
-        return;
-      }
-      const commaIdx = reader.result.indexOf(",");
-      resolve(commaIdx >= 0 ? reader.result.slice(commaIdx + 1) : reader.result);
-    };
-    reader.onerror = () => reject(new Error("读取底片数据失败"));
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function restoreMasterFromHistoryBlob(
-  image1Blob: Blob,
-  exif: ExifMetadata,
-  aspectRatio: AspectRatio
-): Promise<PreparedMasterImage> {
-  const workingObjectUrl = URL.createObjectURL(image1Blob);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("无法解码历史底片"));
-      el.src = workingObjectUrl;
-    });
-
-    const width = img.naturalWidth || img.width || 1024;
-    const height = img.naturalHeight || img.height || 1024;
-    const longEdge = Math.max(width, height);
-    const previewScale = longEdge > 640 ? 640 / longEdge : 1;
-    const previewW = Math.max(1, Math.round(width * previewScale));
-    const previewH = Math.max(1, Math.round(height * previewScale));
-
-    const canvas = document.createElement("canvas");
-    canvas.width = previewW;
-    canvas.height = previewH;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      canvas.width = 0;
-      canvas.height = 0;
-      throw new Error("无法生成历史底片预览");
-    }
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, 0, 0, previewW, previewH);
-
-    const previewBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error("历史底片预览编码失败"))),
-        "image/jpeg",
-        0.82
-      );
-    }).finally(() => {
-      canvas.width = 0;
-      canvas.height = 0;
-    });
-
-    const [workingBase64, previewBase64] = await Promise.all([
-      blobToBase64(image1Blob),
-      blobToBase64(previewBlob),
-    ]);
-
-    return {
-      workingBlob: image1Blob,
-      workingBase64,
-      workingObjectUrl,
-      previewBase64,
-      mimeType: "image/jpeg",
-      width,
-      height,
-      aspectRatio,
-      exif,
-    };
-  } catch (err) {
-    revokeObjectUrlSafe(workingObjectUrl);
-    throw err;
-  }
-}
+const INITIAL_TELEMETRY: TelemetryStageData = {
+  uploadLoadedBytes: 0,
+  uploadTotalBytes: 0,
+  uploadDone: false,
+  directorPhase: "idle",
+  directorElapsedMs: 0,
+  renderPhase: "idle",
+  renderElapsedMs: 0,
+  renderBytesReceived: 0,
+};
 
 export function App() {
   const [authPhase, setAuthPhase] = useState<AuthPhase>(() =>
@@ -162,9 +92,15 @@ export function App() {
 
   const [directRenderBusy, setDirectRenderBusy] = useState(false);
   const [directRenderText, setDirectRenderText] = useState("");
+  const [restoringRoll, setRestoringRoll] = useState(false);
+  const [directTelemetry, setDirectTelemetry] =
+    useState<TelemetryStageData>(INITIAL_TELEMETRY);
+  const [directNowMs, setDirectNowMs] = useState<number>(() => Date.now());
 
   const v2CounterRef = useRef(0);
   const directAbortRef = useRef<AbortController | null>(null);
+  const directDirectorStartRef = useRef(0);
+  const directRenderStartRef = useRef(0);
   const rollLoadSeqRef = useRef(0);
   const openMasterPickerRef = useRef<(() => void) | null>(null);
 
@@ -174,6 +110,16 @@ export function App() {
   referenceRef.current = referenceImage;
   const v4Ref = useRef(v4State);
   v4Ref.current = v4State;
+
+  useEffect(() => {
+    if (!directRenderBusy) return;
+    const timer = window.setInterval(() => {
+      setDirectNowMs(Date.now());
+    }, 100);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [directRenderBusy]);
 
   function revokeSessionMediaUrls() {
     if (masterRef.current) {
@@ -201,6 +147,7 @@ export function App() {
     setV1Notice(null);
     setDirectRenderBusy(false);
     setDirectRenderText("");
+    setDirectTelemetry(INITIAL_TELEMETRY);
     setView("V1");
   }
 
@@ -420,36 +367,77 @@ export function App() {
     );
   }
 
-  async function handleSurgicalSubmit(instruction: string) {
-    const currentMaster = masterRef.current;
-    if (!currentMaster || directRenderBusy) return;
+  function handleAbortDirectRender() {
+    triggerTactileTick();
+    directAbortRef.current?.abort();
+    setDirectRenderBusy(false);
+    setDirectRenderText("");
+    setV1Notice("已中止本次冲印");
+  }
 
-    const currentRef = referenceRef.current;
+  async function runDirect2kStream(params: {
+    currentMaster: PreparedMasterImage;
+    currentRef: PreparedReferenceImage | null;
+    titleText: string;
+    renderTitleText: string;
+    planReq: Parameters<typeof planDirectorStream>[0];
+    failFallback: string;
+  }) {
+    const {
+      currentMaster,
+      currentRef,
+      titleText,
+      renderTitleText,
+      planReq,
+      failFallback,
+    } = params;
+
     directAbortRef.current?.abort();
     const controller = new AbortController();
     directAbortRef.current = controller;
 
+    const startNow = Date.now();
+    directDirectorStartRef.current = startNow;
+    directRenderStartRef.current = startNow;
+    setDirectNowMs(startNow);
     setDirectRenderBusy(true);
-    setDirectRenderText("正在规划精确手术直修…");
+    setDirectRenderText(titleText);
     setV1Notice(null);
+    setDirectTelemetry({
+      uploadLoadedBytes: 0,
+      uploadTotalBytes: 0,
+      uploadDone: false,
+      directorPhase: "active",
+      directorElapsedMs: 0,
+      renderPhase: "idle",
+      renderElapsedMs: 0,
+      renderBytesReceived: 0,
+      renderReferenceHint: "参考 14–24s",
+    });
 
     const wakeLock = await acquireWakeLock();
 
     try {
-      const planRes = await planDirector(
+      const planRes = await planDirectorStream(
+        planReq,
         {
-          mode: "surgical",
-          surgicalInstruction: instruction,
-          aspectRatio: currentMaster.aspectRatio,
-          image1PreviewBase64: currentMaster.previewBase64,
-          image1MimeType: currentMaster.mimeType,
-          ...(currentRef
-            ? {
-                image2PreviewBase64: currentRef.previewBase64,
-                image2MimeType: currentRef.mimeType,
-                image2Role: referenceRole,
-              }
-            : {}),
+          onUploadProgress: (loaded, total, done) => {
+            if (controller.signal.aborted) return;
+            setDirectTelemetry((prev) => ({
+              ...prev,
+              uploadLoadedBytes: loaded,
+              uploadTotalBytes: total,
+              uploadDone: done,
+              directorElapsedMs: Date.now() - directDirectorStartRef.current,
+            }));
+          },
+          onHeartbeat: (elapsedMs) => {
+            if (controller.signal.aborted) return;
+            setDirectTelemetry((prev) => ({
+              ...prev,
+              directorElapsedMs: Math.max(prev.directorElapsedMs, elapsedMs),
+            }));
+          },
         },
         controller.signal
       );
@@ -457,12 +445,26 @@ export function App() {
       if (controller.signal.aborted) return;
       const proposal = planRes.proposals[0];
       if (!proposal) {
-        throw new Error("未生成直修导演指令，请重试");
+        throw new Error("未生成导演指令，请重试");
       }
 
-      setDirectRenderText("正在基于 00 RAW 直修 2K 母版…");
+      const renderStart = Date.now();
+      directRenderStartRef.current = renderStart;
+      setDirectRenderText(renderTitleText);
+      setDirectTelemetry((prev) => ({
+        ...prev,
+        uploadLoadedBytes: 0,
+        uploadTotalBytes: 0,
+        uploadDone: false,
+        directorPhase: "done",
+        directorElapsedMs: renderStart - directDirectorStartRef.current,
+        renderPhase: "active",
+        renderElapsedMs: 0,
+        renderBytesReceived: 0,
+      }));
 
-      const result = await renderDirector(
+      // Master Origin Rule: ALWAYS target turn-0 Image 1 (`currentMaster.workingBase64`)
+      const result = await renderDirectorStream(
         {
           compiledPrompt: proposal.compiledPrompt,
           aspectRatio: currentMaster.aspectRatio,
@@ -475,6 +477,33 @@ export function App() {
                 image2MimeType: currentRef.mimeType,
               }
             : {}),
+        },
+        {
+          onUploadProgress: (loaded, total, done) => {
+            if (controller.signal.aborted) return;
+            setDirectTelemetry((prev) => ({
+              ...prev,
+              uploadLoadedBytes: loaded,
+              uploadTotalBytes: total,
+              uploadDone: done,
+              renderElapsedMs: Date.now() - directRenderStartRef.current,
+            }));
+          },
+          onProgress: (ev) => {
+            if (controller.signal.aborted) return;
+            setDirectTelemetry((prev) => ({
+              ...prev,
+              renderPhase: ev.phase === "streaming" ? "streaming" : "active",
+              renderElapsedMs: Math.max(
+                ev.elapsedMs,
+                Date.now() - directRenderStartRef.current
+              ),
+              renderBytesReceived: Math.max(
+                prev.renderBytesReceived,
+                ev.bytesReceived
+              ),
+            }));
+          },
         },
         controller.signal
       );
@@ -502,13 +531,41 @@ export function App() {
         return;
       }
       setV1Notice(
-        err instanceof Error && err.message ? err.message : "直修失败，请重试"
+        err instanceof Error && err.message ? err.message : failFallback
       );
     } finally {
       setDirectRenderBusy(false);
       setDirectRenderText("");
       await releaseWakeLock(wakeLock);
     }
+  }
+
+  async function handleSurgicalSubmit(instruction: string) {
+    const currentMaster = masterRef.current;
+    if (!currentMaster || directRenderBusy) return;
+
+    const currentRef = referenceRef.current;
+    await runDirect2kStream({
+      currentMaster,
+      currentRef,
+      titleText: "正在规划精确手术直修…",
+      renderTitleText: "正在基于 00 RAW 直修 2K 母版…",
+      failFallback: "直修失败，请重试",
+      planReq: {
+        mode: "surgical",
+        surgicalInstruction: instruction,
+        aspectRatio: currentMaster.aspectRatio,
+        image1PreviewBase64: currentMaster.previewBase64,
+        image1MimeType: currentMaster.mimeType,
+        ...(currentRef
+          ? {
+              image2PreviewBase64: currentRef.previewBase64,
+              image2MimeType: currentRef.mimeType,
+              image2Role: referenceRole,
+            }
+          : {}),
+      },
+    });
   }
 
   function handleRequirePhotoFromDrawer() {
@@ -528,99 +585,34 @@ export function App() {
 
     setDrawerOpen(false);
     const currentRef = referenceRef.current;
-    directAbortRef.current?.abort();
-    const controller = new AbortController();
-    directAbortRef.current = controller;
-
-    setDirectRenderBusy(true);
-    setDirectRenderText(`正在适配配方「${recipe.name}」…`);
-    setV1Notice(null);
-
-    const wakeLock = await acquireWakeLock();
-
-    try {
-      const planRes = await planDirector(
-        {
-          mode: "recipe",
-          recipe: {
-            id: recipe.id,
-            name: recipe.name,
-            genes: recipe.genes,
-            compiledPrompt: recipe.compiledPrompt,
-            label: recipe.label,
-            carrier: recipe.carrier,
-          },
-          aspectRatio: currentMaster.aspectRatio,
-          image1PreviewBase64: currentMaster.previewBase64,
-          image1MimeType: currentMaster.mimeType,
-          ...(currentRef
-            ? {
-                image2PreviewBase64: currentRef.previewBase64,
-                image2MimeType: currentRef.mimeType,
-                image2Role: referenceRole,
-              }
-            : {}),
+    await runDirect2kStream({
+      currentMaster,
+      currentRef,
+      titleText: `正在适配配方「${recipe.name}」…`,
+      renderTitleText: `正在一步冲印「${recipe.name}」2K 母版…`,
+      failFallback: "配方直出失败，请重试",
+      planReq: {
+        mode: "recipe",
+        recipe: {
+          id: recipe.id,
+          name: recipe.name,
+          genes: recipe.genes,
+          compiledPrompt: recipe.compiledPrompt,
+          label: recipe.label,
+          carrier: recipe.carrier,
         },
-        controller.signal
-      );
-
-      if (controller.signal.aborted) return;
-      const proposal = planRes.proposals[0];
-      if (!proposal) {
-        throw new Error("配方适配失败，请重试");
-      }
-
-      setDirectRenderText(`正在一步冲印「${recipe.name}」2K 母版…`);
-
-      const result = await renderDirector(
-        {
-          compiledPrompt: proposal.compiledPrompt,
-          aspectRatio: currentMaster.aspectRatio,
-          tier: "2K",
-          image1Base64: currentMaster.workingBase64,
-          image1MimeType: currentMaster.mimeType,
-          ...(currentRef
-            ? {
-                image2Base64: currentRef.workingBase64,
-                image2MimeType: currentRef.mimeType,
-              }
-            : {}),
-        },
-        controller.signal
-      );
-
-      if (controller.signal.aborted) {
-        revokeObjectUrlSafe(result.objectUrl);
-        return;
-      }
-
-      triggerTactileTick();
-      commitV4Master(
-        currentMaster,
-        result,
-        proposal,
-        currentMaster.aspectRatio,
-        currentMaster.exif,
-        true
-      );
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        isAbortError(err) ||
-        isUnauthorizedError(err)
-      ) {
-        return;
-      }
-      setV1Notice(
-        err instanceof Error && err.message
-          ? err.message
-          : "配方直出失败，请重试"
-      );
-    } finally {
-      setDirectRenderBusy(false);
-      setDirectRenderText("");
-      await releaseWakeLock(wakeLock);
-    }
+        aspectRatio: currentMaster.aspectRatio,
+        image1PreviewBase64: currentMaster.previewBase64,
+        image1MimeType: currentMaster.mimeType,
+        ...(currentRef
+          ? {
+              image2PreviewBase64: currentRef.previewBase64,
+              image2MimeType: currentRef.mimeType,
+              image2Role: referenceRole,
+            }
+          : {}),
+      },
+    });
   }
 
   async function handleOpenRollFromDrawer(roll: FilmRollRecord) {
@@ -628,13 +620,23 @@ export function App() {
     directAbortRef.current?.abort();
     const seq = ++rollLoadSeqRef.current;
 
+    // Clear any stale V4 master immediately so premature taps cannot act on the previous roll
+    if (v4Ref.current) {
+      revokeObjectUrlSafe(v4Ref.current.result.objectUrl);
+      setV4State(null);
+    }
+    setV2Session(null);
+    setV3State(null);
+    setRestoringRoll(true);
+    setView("V4");
+
     const hasImage1 =
       roll.image1Blob instanceof Blob && roll.image1Blob.size > 0;
 
     let restoredMaster: PreparedMasterImage | null = null;
     if (hasImage1) {
       try {
-        restoredMaster = await restoreMasterFromHistoryBlob(
+        restoredMaster = await restoreMasterFromBlob(
           roll.image1Blob,
           roll.exif,
           roll.aspectRatio
@@ -658,6 +660,7 @@ export function App() {
     setReferenceRole("tone_color");
     setMaster(restoredMaster);
     setV1Notice(null);
+    setRestoringRoll(false);
 
     const masterUrl = URL.createObjectURL(roll.masterBlob);
     const result: RenderResult = {
@@ -697,7 +700,7 @@ export function App() {
           <div className="flex items-center gap-2.5">
             <span
               aria-hidden="true"
-              className="inline-block h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--accent-red)]"
+              className="leica-led-red inline-block h-2.5 w-2.5 animate-pulse rounded-full"
             />
             <span className="font-optic text-[11px] tracking-[0.22em] text-[var(--ink-primary)] uppercase">
               MARC PHOTO · DARKROOM
@@ -724,7 +727,27 @@ export function App() {
   }
 
   const canRenderV4 = view === "V4" && v4State !== null;
-  const showV1 = !canRenderV4 && (view === "V1" || !master);
+  const isRestoringV4 = view === "V4" && v4State === null && restoringRoll;
+  const showV1 = !canRenderV4 && !isRestoringV4 && (view === "V1" || !master);
+
+  const liveDirectTelemetry: TelemetryStageData = {
+    ...directTelemetry,
+    directorElapsedMs:
+      directTelemetry.directorPhase === "active"
+        ? Math.max(
+            directTelemetry.directorElapsedMs,
+            directNowMs - directDirectorStartRef.current
+          )
+        : directTelemetry.directorElapsedMs,
+    renderElapsedMs:
+      directTelemetry.renderPhase === "active" ||
+      directTelemetry.renderPhase === "streaming"
+        ? Math.max(
+            directTelemetry.renderElapsedMs,
+            directNowMs - directRenderStartRef.current
+          )
+        : directTelemetry.renderElapsedMs,
+  };
 
   return (
     <>
@@ -747,6 +770,17 @@ export function App() {
           onDismissExternalNotice={() => setV1Notice(null)}
           openMasterPickerRef={openMasterPickerRef}
         />
+      ) : null}
+
+      {isRestoringV4 ? (
+        <main className="darkroom-shell flex-1 items-center justify-center px-6">
+          <div className="flex flex-col items-center gap-3 text-center">
+            <ShutterApertureSpinner size={48} />
+            <p className="font-optic text-[11px] tracking-[0.16em] text-[var(--accent-amber)] uppercase">
+              LOADING FILM ROLL…
+            </p>
+          </div>
+        </main>
       ) : null}
 
       {canRenderV4 && v4State ? (
@@ -820,23 +854,27 @@ export function App() {
         </>
       ) : null}
 
-      {/* Direct 2K Render Progress Overlay (V1 Surgical / D1 Recipe 1-Step) */}
+      {/* Direct 2K Anti-Blackbox Telemetry Overlay (V1 Surgical / D1 Recipe 1-Step) */}
       {directRenderBusy ? (
         <div
           role="status"
           aria-live="polite"
-          className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-[#0B0B0C]/82 px-6 text-center backdrop-blur-xs"
+          className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-4 bg-[#09090B]/86 px-5 text-center backdrop-blur-xs"
         >
-          <ApertureIcon
-            size={30}
-            className="animate-spin text-[var(--accent-amber)]"
-          />
+          <ShutterApertureSpinner size={64} />
           <p className="font-optic text-[11px] tracking-[0.18em] text-[var(--accent-amber)] uppercase">
-            DARKROOM DIRECT · 2K
+            DARKROOM DIRECT · 2K · 00 RAW ORIGIN
           </p>
           <p className="text-[13px] text-[var(--ink-primary)]">
             {directRenderText || "正在基于 00 RAW 冲印 2K 成片…"}
           </p>
+          <div className="w-full max-w-[360px]">
+            <TelemetryBar
+              data={liveDirectTelemetry}
+              active={true}
+              onAbort={handleAbortDirectRender}
+            />
+          </div>
         </div>
       ) : null}
 

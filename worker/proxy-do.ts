@@ -16,6 +16,12 @@ import {
   sanitizeCompiledPrompt,
 } from "./director/prompt-compiler.ts";
 import { sampleSeeds, type SampledSeed } from "./director/style-dice.ts";
+import {
+  createPlanSseResponse,
+  createRenderSseResponse,
+  readUpstreamErrorText,
+  wantsSseStream,
+} from "./sse-stream.ts";
 
 export interface WorkerEnv {
   ASSETS: Fetcher;
@@ -133,23 +139,6 @@ function errorResponse(
   return jsonResponse(body, status);
 }
 
-async function readUpstreamError(upstream: Response): Promise<string> {
-  try {
-    const raw = (await upstream.text()).slice(0, 2000);
-    try {
-      const parsed = JSON.parse(raw) as { error?: { message?: string } };
-      if (parsed?.error?.message) {
-        return parsed.error.message;
-      }
-    } catch {
-      // ignore JSON parse failure on error body
-    }
-    return raw || `Upstream HTTP ${upstream.status}`;
-  } catch {
-    return `Upstream HTTP ${upstream.status}`;
-  }
-}
-
 export class GeminiProxyDO extends DurableObject<WorkerEnv> {
   private getBaseUrl(): string {
     return (this.env.GEMINI_BASE_URL?.trim() || GEMINI_BASE_URL).replace(/\/+$/, "");
@@ -223,6 +212,18 @@ export class GeminiProxyDO extends DurableObject<WorkerEnv> {
 
     const flashPayload = buildFlashPlanRequest(body, seeds);
     const baseUrl = this.getBaseUrl();
+
+    if (wantsSseStream(request)) {
+      return createPlanSseResponse({
+        body,
+        seeds,
+        flashPayload,
+        baseUrl,
+        apiKey: this.env.GEMINI_API_KEY,
+        signal: request.signal,
+      });
+    }
+
     const upstreamUrl = `${baseUrl}/${FLASH_PLAN_MODEL}:generateContent`;
 
     let upstream: Response;
@@ -241,7 +242,7 @@ export class GeminiProxyDO extends DurableObject<WorkerEnv> {
     }
 
     if (!upstream.ok) {
-      const errMsg = await readUpstreamError(upstream);
+      const errMsg = await readUpstreamErrorText(upstream);
       return errorResponse(
         errMsg,
         upstream.status === 401 ? 502 : upstream.status,
@@ -326,7 +327,28 @@ export class GeminiProxyDO extends DurableObject<WorkerEnv> {
       },
     };
 
+    const attempt =
+      typeof body.attempt === "number" &&
+      Number.isFinite(body.attempt) &&
+      body.attempt >= 1
+        ? Math.round(body.attempt)
+        : 1;
+
     const baseUrl = this.getBaseUrl();
+
+    if (wantsSseStream(request)) {
+      return createRenderSseResponse({
+        model,
+        tier: body.tier,
+        aspectRatio: body.aspectRatio,
+        geminiBody,
+        attempt,
+        baseUrl,
+        apiKey: this.env.GEMINI_API_KEY,
+        signal: request.signal,
+      });
+    }
+
     const upstreamUrl = `${baseUrl}/${model}:generateContent`;
 
     let upstream: Response;
@@ -345,7 +367,7 @@ export class GeminiProxyDO extends DurableObject<WorkerEnv> {
     }
 
     if (!upstream.ok) {
-      const errMsg = await readUpstreamError(upstream);
+      const errMsg = await readUpstreamErrorText(upstream);
       return errorResponse(
         errMsg,
         upstream.status === 401 ? 502 : upstream.status,

@@ -22,6 +22,7 @@
     "shared",
     "tests/unit/auth-recipes.test.ts",
     "tests/unit/prompt-compiler.test.ts",
+    "tests/unit/streaming-proxy.test.ts",
     "tests/unit/style-dice.test.ts"
   ]
 }

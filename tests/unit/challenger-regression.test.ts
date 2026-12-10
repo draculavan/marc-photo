@@ -224,8 +224,8 @@ describe("Challenger regression — prompt-compiler adversarial responses", () =
 
 describe("Challenger regression — auth & recipes edge cases", () => {
   it("handles prefix, null-byte, unicode, and 100KB passcodes cleanly in verifyPasscodeConstantTime", async () => {
-    expect(await verifyPasscodeConstantTime("marc", "marcphoto")).toBe(false);
-    expect(await verifyPasscodeConstantTime("marcphoto\0", "marcphoto")).toBe(false);
+    expect(await verifyPasscodeConstantTime("sample", "sample-darkroom-key")).toBe(false);
+    expect(await verifyPasscodeConstantTime("sample-darkroom-key\0", "sample-darkroom-key")).toBe(false);
     expect(await verifyPasscodeConstantTime("暗房🔑2026", "暗房🔑2026")).toBe(true);
     expect(await verifyPasscodeConstantTime("暗房🔑2026", "暗房🔑2027")).toBe(false);
     expect(
@@ -235,7 +235,7 @@ describe("Challenger regression — auth & recipes edge cases", () => {
 
   it("enforces UTF-8 16KB byte limit even when JS string.length < 16384", async () => {
     const { kv } = createMemoryKV();
-    const env = { RECIPES_KV: kv, DARKROOM_PASSCODE: "marcphoto" };
+    const env = { RECIPES_KV: kv, DARKROOM_PASSCODE: "sample-darkroom-key" };
     const cjkOver16k = "暗".repeat(6000); // 18,000 UTF-8 bytes
     expect(cjkOver16k.length).toBeLessThan(MAX_RECIPE_PAYLOAD_BYTES);
 
@@ -274,7 +274,7 @@ describe("Challenger regression — auth & recipes edge cases", () => {
 
   it("allows rename at exact 100-recipe cap while rejecting 101st create", async () => {
     const { kv } = createMemoryKV();
-    const passcode = "marcphoto";
+    const passcode = "sample-darkroom-key";
     const env = { RECIPES_KV: kv, DARKROOM_PASSCODE: passcode };
     const key = recipesKvKey(await passcodeHash(passcode));
 
