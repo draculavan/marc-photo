@@ -19,5 +19,8 @@
   ],
   "kv_namespaces": [
     { "binding": "RECIPES_KV", "id": "YOUR_RECIPES_KV_NAMESPACE_ID" }
-  ]
+  ],
+  "images": {
+    "binding": "IMAGES"
+  }
 }

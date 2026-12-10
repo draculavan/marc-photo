@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepare non-destructive EXIF/orientation test fixtures from real concert photos.
 
-Never modifies source files under G:\\AntigravityProjects\\Marc Photo\\.
+Never modifies source files in the configured sample directory.
 """
 
 from __future__ import annotations
@@ -9,18 +9,15 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
 from PIL import Image, ImageOps
 import piexif
 
-PORTRAIT_SRC = Path(
-    r"G:\AntigravityProjects\Marc Photo\2026-12-05_现场演出人像\final_01_dark_gold.jpg"
-)
-LANDSCAPE_SRC = Path(
-    r"G:\AntigravityProjects\Marc Photo\2026-12-07_V博士专场\finals\02_MG_1470.jpg"
-)
+PORTRAIT_SRC = Path(os.environ.get("PORTRAIT_SRC", "samples/portrait.jpg"))
+LANDSCAPE_SRC = Path(os.environ.get("LANDSCAPE_SRC", "samples/landscape.jpg"))
 
 
 def sha256_file(path: Path) -> str:

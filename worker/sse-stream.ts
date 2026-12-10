@@ -1,8 +1,9 @@
 import type {
+  AspectRatio,
   DirectorProposal,
   PlanRequest,
+  RenderDeliveryMode,
   RenderTier,
-  AspectRatio,
 } from "../shared/contracts.ts";
 import {
   buildPreliminaryPlanSlots,
@@ -13,8 +14,47 @@ import {
   type RawFlashProposal,
 } from "./director/prompt-compiler.ts";
 import type { SampledSeed } from "./director/style-dice.ts";
+import {
+  GeminiStreamExtractor,
+  ThoughtSignatureStripper,
+} from "./stream-extract.ts";
 
 const encoder = new TextEncoder();
+
+export interface RenderTimeouts {
+  primaryHeadersMs: number;
+  fallbackHeadersMs: number;
+  streamIdleMs: number;
+  streamTotalMs?: number;
+}
+
+const DEFAULT_PLAN_HEADERS_TIMEOUT_MS = 25_000;
+const DEFAULT_PLAN_STREAM_IDLE_MS = 15_000;
+
+export function getDefaultRenderTimeouts(tier: RenderTier): RenderTimeouts {
+  if (tier === "4K") {
+    return {
+      primaryHeadersMs: 80_000,
+      fallbackHeadersMs: 85_000,
+      streamIdleMs: 45_000,
+      streamTotalMs: 160_000,
+    };
+  }
+  if (tier === "2K") {
+    return {
+      primaryHeadersMs: 50_000,
+      fallbackHeadersMs: 55_000,
+      streamIdleMs: 30_000,
+      streamTotalMs: 110_000,
+    };
+  }
+  return {
+    primaryHeadersMs: 35_000,
+    fallbackHeadersMs: 35_000,
+    streamIdleMs: 25_000,
+    streamTotalMs: 75_000,
+  };
+}
 
 export function wantsSseStream(request: Request): boolean {
   try {
@@ -50,6 +90,71 @@ export async function readUpstreamErrorText(upstream: Response): Promise<string>
   }
 }
 
+async function fetchWithTimeout(
+  fetcher: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): Promise<{ response?: Response; timedOut: boolean; error?: unknown }> {
+  const ac = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => {
+    ac.abort();
+  };
+  if (parentSignal?.aborted) {
+    ac.abort();
+  } else {
+    parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, timeoutMs);
+
+  try {
+    const response = await fetcher(url, {
+      ...init,
+      signal: ac.signal,
+    });
+    return { response, timedOut: false };
+  } catch (err) {
+    if (timedOut) {
+      return { timedOut: true, error: err };
+    }
+    return { timedOut: false, error: err };
+  } finally {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener("abort", onParentAbort);
+  }
+}
+
+async function readChunkWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleMs: number,
+): Promise<{ done: boolean; value?: Uint8Array; timedOut: boolean }> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<{ done: false; timedOut: true }>(
+    (resolve) => {
+      timer = setTimeout(() => resolve({ done: false, timedOut: true }), idleMs);
+    },
+  );
+
+  try {
+    const res = await Promise.race([
+      reader.read().then((r) => ({ ...r, timedOut: false as const })),
+      timeoutPromise,
+    ]);
+    return res;
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export function createPlanSseResponse(params: {
   body: PlanRequest;
   seeds: SampledSeed[];
@@ -58,6 +163,8 @@ export function createPlanSseResponse(params: {
   apiKey: string;
   signal?: AbortSignal;
   fetcher?: typeof fetch;
+  headersTimeoutMs?: number;
+  streamIdleMs?: number;
 }): Response {
   const {
     body,
@@ -67,6 +174,8 @@ export function createPlanSseResponse(params: {
     apiKey,
     signal,
     fetcher = fetch,
+    headersTimeoutMs = DEFAULT_PLAN_HEADERS_TIMEOUT_MS,
+    streamIdleMs = DEFAULT_PLAN_STREAM_IDLE_MS,
   } = params;
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -132,16 +241,51 @@ export function createPlanSseResponse(params: {
       }, 800);
 
       const upstreamUrl = `${baseUrl}/gemini-3.5-flash:streamGenerateContent?alt=sse`;
-      const upstream = await fetcher(upstreamUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
+      const fetchRes = await fetchWithTimeout(
+        fetcher,
+        upstreamUrl,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          body: JSON.stringify(flashPayload),
         },
-        body: JSON.stringify(flashPayload),
-        signal: upstreamAc.signal,
-      });
+        headersTimeoutMs,
+        upstreamAc.signal,
+      );
 
+      if (fetchRes.timedOut) {
+        // Recover cleanly via deterministic fallback seeds for balanced/wild rather than hanging
+        if (emittedBySlot.size < expectedCount && !closed) {
+          const fallbackAll = finalizePlanProposals(body, "", seeds);
+          for (const prop of fallbackAll) {
+            emittedBySlot.set(prop.slot, prop);
+            await safeWrite(
+              formatSseEvent("proposal", {
+                proposal: prop,
+                elapsedMs: Date.now() - t0,
+              }),
+            );
+          }
+          await safeWrite(
+            formatSseEvent("done", {
+              ok: true,
+              mode: body.mode,
+              proposals: fallbackAll,
+              elapsedMs: Date.now() - t0,
+            }),
+          );
+        }
+        return;
+      }
+
+      if (fetchRes.error || !fetchRes.response) {
+        throw fetchRes.error ?? new Error("Plan upstream fetch failed");
+      }
+
+      const upstream = fetchRes.response;
       if (!upstream.ok) {
         const errMsg = await readUpstreamErrorText(upstream);
         await safeWrite(
@@ -223,11 +367,16 @@ export function createPlanSseResponse(params: {
             return;
           }
 
-          const maybeError = (parsed as { error?: { message?: string; code?: number } })?.error;
+          const maybeError = (
+            parsed as { error?: { message?: string; code?: number } }
+          )?.error;
           if (maybeError) {
-            throw Object.assign(new Error(maybeError.message || "Upstream stream error"), {
-              upstreamStatus: maybeError.code ?? 502,
-            });
+            throw Object.assign(
+              new Error(maybeError.message || "Upstream stream error"),
+              {
+                upstreamStatus: maybeError.code ?? 502,
+              },
+            );
           }
 
           const deltaText = extractFlashJsonText(parsed);
@@ -244,11 +393,15 @@ export function createPlanSseResponse(params: {
 
         try {
           while (!closed) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value && value.byteLength > 0) {
-              bytesReceived += value.byteLength;
-              sseCarry += decoder.decode(value, { stream: true });
+            const readRes = await readChunkWithIdleTimeout(reader, streamIdleMs);
+            if (readRes.timedOut) {
+              void reader.cancel().catch(() => {});
+              break;
+            }
+            if (readRes.done) break;
+            if (readRes.value && readRes.value.byteLength > 0) {
+              bytesReceived += readRes.value.byteLength;
+              sseCarry += decoder.decode(readRes.value, { stream: true });
               const blocks = sseCarry.split(/\r?\n\r?\n/);
               sseCarry = blocks.pop() || "";
               for (const block of blocks) {
@@ -317,7 +470,8 @@ export function createPlanSseResponse(params: {
       if (!closed && !upstreamAc.signal.aborted) {
         const msg = err instanceof Error ? err.message : "Plan stream error";
         const upstreamStatus =
-          typeof (err as { upstreamStatus?: unknown })?.upstreamStatus === "number"
+          typeof (err as { upstreamStatus?: unknown })?.upstreamStatus ===
+          "number"
             ? (err as { upstreamStatus: number }).upstreamStatus
             : undefined;
         await safeWrite(
@@ -352,8 +506,25 @@ export function createPlanSseResponse(params: {
   });
 }
 
+export interface BinaryResultStorePayload {
+  mimeType: string;
+  base64Chunks: Uint8Array[];
+  base64Length: number;
+  decodedBytes: number;
+  tier: RenderTier;
+}
+
+export interface StoredBinaryResultHandle {
+  resultId?: string;
+  inlineBase64?: string;
+  mimeType: string;
+  bytes: number;
+  optimized: boolean;
+}
+
 export function createRenderSseResponse(params: {
   model: string;
+  fallbackModel?: string;
   tier: RenderTier;
   aspectRatio: AspectRatio;
   geminiBody: Record<string, unknown>;
@@ -362,9 +533,15 @@ export function createRenderSseResponse(params: {
   apiKey: string;
   signal?: AbortSignal;
   fetcher?: typeof fetch;
+  delivery?: RenderDeliveryMode;
+  onStoreBinaryResult?: (
+    payload: BinaryResultStorePayload,
+  ) => Promise<StoredBinaryResultHandle>;
+  timeouts?: Partial<RenderTimeouts>;
 }): Response {
   const {
     model,
+    fallbackModel,
     tier,
     aspectRatio,
     geminiBody,
@@ -373,7 +550,21 @@ export function createRenderSseResponse(params: {
     apiKey,
     signal,
     fetcher = fetch,
+    delivery = "inline_sse",
+    onStoreBinaryResult,
+    timeouts: timeoutOverrides,
   } = params;
+
+  const baseTimeouts = getDefaultRenderTimeouts(tier);
+  const timeouts: Required<RenderTimeouts> = {
+    primaryHeadersMs:
+      timeoutOverrides?.primaryHeadersMs ?? baseTimeouts.primaryHeadersMs,
+    fallbackHeadersMs:
+      timeoutOverrides?.fallbackHeadersMs ?? baseTimeouts.fallbackHeadersMs,
+    streamIdleMs: timeoutOverrides?.streamIdleMs ?? baseTimeouts.streamIdleMs,
+    streamTotalMs:
+      timeoutOverrides?.streamTotalMs ?? baseTimeouts.streamTotalMs ?? 110_000,
+  };
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
@@ -406,141 +597,494 @@ export function createRenderSseResponse(params: {
   void (async () => {
     const t0 = Date.now();
     let bytesReceived = 0;
+    let activeModel = model;
+    let fallbackFrom: string | undefined;
+    let fallbackReason: string | undefined;
+    let heartbeatPhase: "upstream_waiting" | "streaming" | "decoding" =
+      "upstream_waiting";
+    let lastProgressEmitMs = 0;
 
-    try {
+    const emitProgress = async (
+      phase: "connecting" | "upstream_waiting" | "streaming" | "decoding",
+      bytes = bytesReceived,
+    ) => {
+      lastProgressEmitMs = Date.now();
       await safeWrite(
         formatSseEvent("progress", {
-          phase: "connecting",
-          elapsedMs: 0,
-          bytesReceived: 0,
+          phase,
+          elapsedMs: lastProgressEmitMs - t0,
+          bytesReceived: bytes,
           attempt,
+          model: activeModel,
+          ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
         }),
       );
+    };
 
+    const startHeartbeat = () => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+      }
       heartbeatTimer = setInterval(() => {
         if (closed) return;
+        const now = Date.now();
+        if (now - lastProgressEmitMs < 900) return;
+        lastProgressEmitMs = now;
         void safeWrite(
           formatSseEvent("progress", {
-            phase: "upstream_waiting",
-            elapsedMs: Date.now() - t0,
+            phase: heartbeatPhase,
+            elapsedMs: now - t0,
             bytesReceived,
             attempt,
+            model: activeModel,
+            ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
           }),
         );
-      }, 800);
+      }, 1000);
+    };
 
-      const upstreamUrl = `${baseUrl}/${model}:streamGenerateContent?alt=sse`;
-      const upstream = await fetcher(upstreamUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify(geminiBody),
-        signal: upstreamAc.signal,
-      });
-
+    const stopHeartbeat = () => {
       if (heartbeatTimer !== null) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
       }
+    };
 
-      if (!upstream.ok) {
-        const errMsg = await readUpstreamErrorText(upstream);
-        await safeWrite(
-          formatSseEvent("error", {
-            ok: false,
-            error: errMsg,
-            upstreamStatus: upstream.status,
-            elapsedMs: Date.now() - t0,
-            attempt,
-          }),
+    try {
+      await emitProgress("connecting", 0);
+
+      const bodyJson = JSON.stringify(geminiBody);
+      const callUpstream = (targetModel: string, timeoutMs: number) =>
+        fetchWithTimeout(
+          fetcher,
+          `${baseUrl}/${targetModel}:streamGenerateContent?alt=sse`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
+            },
+            body: bodyJson,
+          },
+          timeoutMs,
+          upstreamAc.signal,
         );
-        return;
-      }
 
-      if (!upstream.body) {
-        await safeWrite(
-          formatSseEvent("error", {
-            ok: false,
-            error: "EMPTY_UPSTREAM_BODY",
-            upstreamStatus: upstream.status,
-            elapsedMs: Date.now() - t0,
-            attempt,
-          }),
-        );
-        return;
-      }
+      const useBinaryResult =
+        delivery === "binary_result" && Boolean(onStoreBinaryResult);
 
-      await safeWrite(
-        formatSseEvent("progress", {
-          phase: "streaming",
-          elapsedMs: Date.now() - t0,
-          bytesReceived: 0,
-          attempt,
-        }),
-      );
+      for (let modelPass = 0; modelPass < 2; modelPass++) {
+        if (closed) return;
+        const canFallback =
+          modelPass === 0 &&
+          Boolean(fallbackModel) &&
+          fallbackModel !== activeModel &&
+          !closed;
+        const headersTimeoutMs =
+          modelPass === 0
+            ? timeouts.primaryHeadersMs
+            : timeouts.fallbackHeadersMs;
 
-      const contentType = upstream.headers.get("content-type") || "";
-      const reader = upstream.body.getReader();
+        const switchToFallback = async (reasonText: string) => {
+          stopHeartbeat();
+          fallbackFrom = activeModel;
+          fallbackReason = reasonText;
+          activeModel = fallbackModel!;
+          bytesReceived = 0;
+          heartbeatPhase = "upstream_waiting";
+          await emitProgress("upstream_waiting", 0);
+        };
 
-      try {
-        if (contentType.includes("text/event-stream")) {
-          // Zero-copy streaming passthrough: never decode or JSON-parse multi-MB Base64 in Worker/DO
-          while (!closed) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value && value.byteLength > 0) {
-              bytesReceived += value.byteLength;
-              await safeWrite(value);
-            }
+        heartbeatPhase = "upstream_waiting";
+        startHeartbeat();
+        const fetchRes = await callUpstream(activeModel, headersTimeoutMs);
+
+        const shouldFallbackOnStatus =
+          !fetchRes.timedOut &&
+          fetchRes.response &&
+          !fetchRes.response.ok &&
+          (fetchRes.response.status === 503 || fetchRes.response.status === 429);
+
+        if (canFallback && (fetchRes.timedOut || shouldFallbackOnStatus)) {
+          const reasonText = fetchRes.timedOut
+            ? "TIMEOUT"
+            : `HTTP ${fetchRes.response!.status}`;
+          if (fetchRes.response) {
+            await readUpstreamErrorText(fetchRes.response);
           }
-          if (!closed) {
-            await safeWrite("\n\n");
-          }
-        } else {
-          // Safe line-by-line passthrough for plain JSON responses without JSON.parse in DO
-          const decoder = new TextDecoder();
-          let carry = "";
-          await safeWrite("event: gemini_json\n");
-          while (!closed) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value && value.byteLength > 0) {
-              bytesReceived += value.byteLength;
-              carry += decoder.decode(value, { stream: true });
-              const lines = carry.split(/\r?\n/);
-              carry = lines.pop() ?? "";
-              for (const line of lines) {
-                await safeWrite(`data: ${line}\n`);
+          await switchToFallback(reasonText);
+          continue;
+        }
+
+        if (fetchRes.timedOut) {
+          stopHeartbeat();
+          await safeWrite(
+            formatSseEvent("error", {
+              ok: false,
+              error: "UPSTREAM_TIMEOUT",
+              upstreamStatus: 504,
+              elapsedMs: Date.now() - t0,
+              attempt,
+              model: activeModel,
+              ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+            }),
+          );
+          return;
+        }
+
+        if (fetchRes.error || !fetchRes.response) {
+          stopHeartbeat();
+          throw fetchRes.error ?? new Error("Upstream render fetch failed");
+        }
+
+        const upstream = fetchRes.response;
+
+        if (!upstream.ok) {
+          stopHeartbeat();
+          const errMsg = await readUpstreamErrorText(upstream);
+          await safeWrite(
+            formatSseEvent("error", {
+              ok: false,
+              error: errMsg,
+              upstreamStatus: upstream.status,
+              elapsedMs: Date.now() - t0,
+              attempt,
+              model: activeModel,
+              ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+            }),
+          );
+          return;
+        }
+
+        if (!upstream.body) {
+          stopHeartbeat();
+          await safeWrite(
+            formatSseEvent("error", {
+              ok: false,
+              error: "EMPTY_UPSTREAM_BODY",
+              upstreamStatus: upstream.status,
+              elapsedMs: Date.now() - t0,
+              attempt,
+              model: activeModel,
+              ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+            }),
+          );
+          return;
+        }
+
+        await emitProgress("streaming", 0);
+
+        const reader = upstream.body.getReader();
+        const streamDeadlineMs = Date.now() + timeouts.streamTotalMs;
+
+        if (useBinaryResult && onStoreBinaryResult) {
+          // Fast path: extract ONLY inlineData.data Base64 chunks (dropping 52%-75% thoughtSignature!),
+          // keep SSE progress heartbeats alive during slow Gemini body waits AND env.IMAGES / SQLite storage,
+          // and auto-fallback if the primary model stalls after sending 200 headers.
+          const extractor = new GeminiStreamExtractor();
+          let stalled = false;
+          heartbeatPhase = "streaming";
+          startHeartbeat();
+
+          try {
+            while (!closed) {
+              const remainingTotalMs = streamDeadlineMs - Date.now();
+              if (remainingTotalMs <= 0) {
+                stalled = true;
+                void reader.cancel().catch(() => {});
+                break;
+              }
+              const readRes = await readChunkWithIdleTimeout(
+                reader,
+                Math.min(timeouts.streamIdleMs, remainingTotalMs),
+              );
+              if (readRes.timedOut) {
+                stalled = true;
+                void reader.cancel().catch(() => {});
+                break;
+              }
+              if (readRes.done) break;
+              if (readRes.value && readRes.value.byteLength > 0) {
+                bytesReceived += readRes.value.byteLength;
+                extractor.feed(readRes.value);
+                const now = Date.now();
+                if (now - lastProgressEmitMs >= 700) {
+                  await emitProgress("streaming", bytesReceived);
+                }
               }
             }
+          } finally {
+            try {
+              reader.releaseLock();
+            } catch {
+              // ignore
+            }
           }
-          carry += decoder.decode();
-          if (carry && !closed) {
-            await safeWrite(`data: ${carry}\n`);
-          }
-          if (!closed) {
-            await safeWrite("\n");
-          }
-        }
-      } finally {
-        try {
-          reader.releaseLock();
-        } catch {
-          // ignore
-        }
-      }
 
-      if (!closed) {
-        await safeWrite(
-          formatSseEvent("done", {
-            ok: true,
-            elapsedMs: Date.now() - t0,
-            bytesReceived,
-            attempt,
-          }),
-        );
+          if (closed) {
+            stopHeartbeat();
+            return;
+          }
+
+          if (stalled) {
+            if (canFallback) {
+              await switchToFallback("TIMEOUT");
+              continue;
+            }
+            stopHeartbeat();
+            await safeWrite(
+              formatSseEvent("error", {
+                ok: false,
+                error: "UPSTREAM_STREAM_STALLED",
+                upstreamStatus: 504,
+                elapsedMs: Date.now() - t0,
+                attempt,
+                model: activeModel,
+                ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+              }),
+            );
+            return;
+          }
+
+          const extracted = extractor.finish();
+          if (extracted.error) {
+            stopHeartbeat();
+            await safeWrite(
+              formatSseEvent("error", {
+                ok: false,
+                error:
+                  extracted.error.message ??
+                  extracted.error.status ??
+                  "上游生成错误",
+                upstreamStatus: extracted.error.code ?? 502,
+                elapsedMs: Date.now() - t0,
+                attempt,
+                model: activeModel,
+                ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+              }),
+            );
+            return;
+          }
+
+          if (
+            extracted.decodedBytes === 0 ||
+            extracted.base64Chunks.length === 0
+          ) {
+            stopHeartbeat();
+            const reason =
+              extracted.finishReason || extracted.blockReason || "NO_IMAGE";
+            const hint = extracted.textHints.join(" ").trim();
+            await safeWrite(
+              formatSseEvent("error", {
+                ok: false,
+                error: hint
+                  ? `未返回成片 (${reason}): ${hint.slice(0, 120)}`
+                  : `未返回成片 (${reason})`,
+                elapsedMs: Date.now() - t0,
+                attempt,
+                model: activeModel,
+                ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+              }),
+            );
+            return;
+          }
+
+          heartbeatPhase = "decoding";
+          const stored = await onStoreBinaryResult({
+            mimeType: extracted.mimeType,
+            base64Chunks: extracted.base64Chunks,
+            base64Length: extracted.base64Length,
+            decodedBytes: extracted.decodedBytes,
+            tier,
+          });
+          stopHeartbeat();
+
+          if (closed) return;
+
+          if (stored.inlineBase64) {
+            await safeWrite(
+              formatSseEvent("image_inline", {
+                ok: true,
+                mimeType: stored.mimeType,
+                base64: stored.inlineBase64,
+                bytes: stored.bytes,
+                elapsedMs: Date.now() - t0,
+                attempt,
+                model: activeModel,
+                ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+                optimized: stored.optimized,
+              }),
+            );
+          } else if (stored.resultId) {
+            await safeWrite(
+              formatSseEvent("image_ready", {
+                ok: true,
+                resultId: stored.resultId,
+                mimeType: stored.mimeType,
+                bytes: stored.bytes,
+                elapsedMs: Date.now() - t0,
+                attempt,
+                model: activeModel,
+                ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+                optimized: stored.optimized,
+              }),
+            );
+          }
+
+          await safeWrite(
+            formatSseEvent("done", {
+              ok: true,
+              elapsedMs: Date.now() - t0,
+              bytesReceived: stored.bytes,
+              attempt,
+              model: activeModel,
+              ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+            }),
+          );
+          return;
+        }
+
+        // Legacy inline_sse passthrough: keep heartbeat alive until the first raw upstream byte
+        // is emitted, then stop heartbeat so raw SSE/JSON frames are never interleaved.
+        const contentType = upstream.headers.get("content-type") || "";
+        const stripper = new ThoughtSignatureStripper();
+        let stalled = false;
+        let emittedRaw = false;
+
+        try {
+          if (contentType.includes("text/event-stream")) {
+            while (!closed) {
+              const remainingTotalMs = streamDeadlineMs - Date.now();
+              if (remainingTotalMs <= 0) {
+                stalled = true;
+                void reader.cancel().catch(() => {});
+                break;
+              }
+              const readRes = await readChunkWithIdleTimeout(
+                reader,
+                Math.min(timeouts.streamIdleMs, remainingTotalMs),
+              );
+              if (readRes.timedOut) {
+                stalled = true;
+                void reader.cancel().catch(() => {});
+                break;
+              }
+              if (readRes.done) break;
+              if (readRes.value && readRes.value.byteLength > 0) {
+                const outSlices: Uint8Array[] = [];
+                stripper.process(readRes.value, (slice) => {
+                  if (slice.byteLength > 0) outSlices.push(slice);
+                });
+                if (outSlices.length > 0 && !emittedRaw) {
+                  stopHeartbeat();
+                  emittedRaw = true;
+                }
+                for (const slice of outSlices) {
+                  bytesReceived += slice.byteLength;
+                  await safeWrite(slice);
+                }
+              }
+            }
+            stopHeartbeat();
+            if (!closed && !stalled) {
+              await safeWrite("\n\n");
+            }
+          } else {
+            // Plain JSON response: strip thoughtSignature and wrap line-by-line into SSE
+            const decoder = new TextDecoder();
+            let carry = "";
+            while (!closed) {
+              const remainingTotalMs = streamDeadlineMs - Date.now();
+              if (remainingTotalMs <= 0) {
+                stalled = true;
+                void reader.cancel().catch(() => {});
+                break;
+              }
+              const readRes = await readChunkWithIdleTimeout(
+                reader,
+                Math.min(timeouts.streamIdleMs, remainingTotalMs),
+              );
+              if (readRes.timedOut) {
+                stalled = true;
+                void reader.cancel().catch(() => {});
+                break;
+              }
+              if (readRes.done) break;
+              if (readRes.value && readRes.value.byteLength > 0) {
+                const outSlices: Uint8Array[] = [];
+                stripper.process(readRes.value, (slice) => {
+                  if (slice.byteLength > 0) outSlices.push(slice);
+                });
+                if (outSlices.length > 0 && !emittedRaw) {
+                  stopHeartbeat();
+                  emittedRaw = true;
+                  await safeWrite("event: gemini_json\n");
+                }
+                for (const slice of outSlices) {
+                  bytesReceived += slice.byteLength;
+                  carry += decoder.decode(slice, { stream: true });
+                  const lines = carry.split(/\r?\n/);
+                  carry = lines.pop() ?? "";
+                  for (const line of lines) {
+                    await safeWrite(`data: ${line}\n`);
+                  }
+                }
+              }
+            }
+            stopHeartbeat();
+            carry += decoder.decode();
+            if (carry && !closed && !stalled) {
+              if (!emittedRaw) {
+                emittedRaw = true;
+                await safeWrite("event: gemini_json\n");
+              }
+              await safeWrite(`data: ${carry}\n`);
+            }
+            if (!closed && !stalled && emittedRaw) {
+              await safeWrite("\n");
+            }
+          }
+        } finally {
+          stopHeartbeat();
+          try {
+            reader.releaseLock();
+          } catch {
+            // ignore
+          }
+        }
+
+        if (stalled && !closed) {
+          if (canFallback && !emittedRaw) {
+            await switchToFallback("TIMEOUT");
+            continue;
+          }
+          await safeWrite(
+            formatSseEvent("error", {
+              ok: false,
+              error: "UPSTREAM_STREAM_STALLED",
+              upstreamStatus: 504,
+              elapsedMs: Date.now() - t0,
+              attempt,
+              model: activeModel,
+              ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+            }),
+          );
+          return;
+        }
+
+        if (!closed) {
+          await safeWrite(
+            formatSseEvent("done", {
+              ok: true,
+              elapsedMs: Date.now() - t0,
+              bytesReceived,
+              attempt,
+              model: activeModel,
+              ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
+            }),
+          );
+        }
+        return;
       }
     } catch (err) {
       if (!closed && !upstreamAc.signal.aborted) {
@@ -551,14 +1095,13 @@ export function createRenderSseResponse(params: {
             error: msg,
             elapsedMs: Date.now() - t0,
             attempt,
+            model: activeModel,
+            ...(fallbackFrom ? { fallbackFrom, fallbackReason } : {}),
           }),
         );
       }
     } finally {
-      if (heartbeatTimer !== null) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
-      }
+      stopHeartbeat();
       signal?.removeEventListener("abort", onClientAbort);
       if (!closed) {
         closed = true;

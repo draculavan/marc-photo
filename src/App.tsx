@@ -6,21 +6,18 @@ import type {
   ReferenceRole,
 } from "../shared/contracts";
 import {
-  clearStoredPasscode,
-  getStoredPasscode,
+  ensureUploadedAsset,
   isAbortError,
   isUnauthorizedError,
   planDirectorStream,
+  preloadUploadedAsset,
   renderDirectorStream,
-  setOnUnauthorized,
-  verifyPasscode,
   type RenderResult,
 } from "./api/client";
 import { ContactSheetV2, type ProofTilesMap } from "./components/ContactSheetV2";
 import { DrawerD1, type DrawerTab } from "./components/DrawerD1";
 import { ShutterApertureSpinner } from "./components/HardwareBezel";
 import { MasterInspectV4 } from "./components/MasterInspectV4";
-import { PasscodeGateV0 } from "./components/PasscodeGateV0";
 import { ProofBenchV3 } from "./components/ProofBenchV3";
 import { TelemetryBar, type TelemetryStageData } from "./components/TelemetryBar";
 import { ViewfinderV1, type QuadrantPill } from "./components/ViewfinderV1";
@@ -35,7 +32,6 @@ import {
 import { acquireWakeLock, releaseWakeLock } from "./lib/share";
 import { triggerTactileTick } from "./lib/tactile";
 
-type AuthPhase = "checking" | "locked" | "unlocked";
 type DarkroomView = "V1" | "V2" | "V3" | "V4";
 
 interface V2Session {
@@ -69,13 +65,6 @@ const INITIAL_TELEMETRY: TelemetryStageData = {
 };
 
 export function App() {
-  const [authPhase, setAuthPhase] = useState<AuthPhase>(() =>
-    getStoredPasscode() ? "checking" : "locked"
-  );
-  const [lockNotice, setLockNotice] = useState<string | null>(null);
-  const authPhaseRef = useRef<AuthPhase>(authPhase);
-  authPhaseRef.current = authPhase;
-
   const [view, setView] = useState<DarkroomView>("V1");
   const [master, setMaster] = useState<PreparedMasterImage | null>(null);
   const [referenceImage, setReferenceImage] =
@@ -102,6 +91,7 @@ export function App() {
   const directDirectorStartRef = useRef(0);
   const directRenderStartRef = useRef(0);
   const rollLoadSeqRef = useRef(0);
+  const v4OpenedFromEmptyRef = useRef(false);
   const openMasterPickerRef = useRef<(() => void) | null>(null);
 
   const masterRef = useRef(master);
@@ -136,6 +126,7 @@ export function App() {
   function resetDarkroomSession() {
     directAbortRef.current?.abort();
     rollLoadSeqRef.current += 1;
+    v4OpenedFromEmptyRef.current = false;
     revokeSessionMediaUrls();
     setMaster(null);
     setReferenceImage(null);
@@ -176,53 +167,6 @@ export function App() {
     });
   }
 
-  useEffect(() => {
-    setOnUnauthorized(() => {
-      if (authPhaseRef.current === "unlocked") {
-        setLockNotice("暗房口令已失效，请重新解锁");
-      }
-      resetDarkroomSession();
-      setAuthPhase("locked");
-    });
-    return () => {
-      setOnUnauthorized(null);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    const stored = getStoredPasscode().trim();
-    if (!stored) {
-      setAuthPhase("locked");
-      return;
-    }
-
-    const controller = new AbortController();
-
-    verifyPasscode(stored, controller.signal)
-      .then(() => {
-        if (!controller.signal.aborted) {
-          setLockNotice(null);
-          setAuthPhase("unlocked");
-        }
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return;
-        }
-        if (isUnauthorizedError(err)) {
-          setLockNotice("已保存口令失效，请重新解锁");
-        } else {
-          setLockNotice("暗房连接异常，请重新验证口令");
-        }
-        setAuthPhase("locked");
-      });
-
-    return () => {
-      controller.abort();
-    };
-  }, []);
-
   // Final cleanup on App unmount
   useEffect(() => {
     return () => {
@@ -231,19 +175,12 @@ export function App() {
     };
   }, []);
 
-  function handleLockDarkroom() {
-    clearStoredPasscode();
-    resetDarkroomSession();
-    setLockNotice(null);
-    setAuthPhase("locked");
-  }
-
   function handleOpenDrawer(tab: DrawerTab = "recipes") {
     setDrawerTab(tab);
     setDrawerOpen(true);
   }
 
-  function handleMasterLoaded(nextMaster: PreparedMasterImage) {
+  function handleMasterLoaded(nextMaster: PreparedMasterImage, autoScope?: QuadrantPill) {
     if (
       masterRef.current &&
       masterRef.current.workingObjectUrl !== nextMaster.workingObjectUrl
@@ -254,11 +191,23 @@ export function App() {
       revokeObjectUrlSafe(v4Ref.current.result.objectUrl);
       setV4State(null);
     }
+    v4OpenedFromEmptyRef.current = false;
     setV2Session(null);
     setV3State(null);
     setV1Notice(null);
     setMaster(nextMaster);
-    setView("V1");
+    preloadUploadedAsset(nextMaster.proofBase64, nextMaster.mimeType);
+
+    if (autoScope && !directRenderBusy) {
+      v2CounterRef.current += 1;
+      setV2Session({
+        key: v2CounterRef.current,
+        initialScope: autoScope,
+      });
+      setView("V2");
+    } else {
+      setView("V1");
+    }
   }
 
   function handleReferenceLoaded(nextRef: PreparedReferenceImage) {
@@ -284,6 +233,7 @@ export function App() {
       revokeObjectUrlSafe(v4Ref.current.result.objectUrl);
       setV4State(null);
     }
+    v4OpenedFromEmptyRef.current = false;
     v2CounterRef.current += 1;
     setV1Notice(null);
     setV3State(null);
@@ -329,7 +279,8 @@ export function App() {
     proposal: DirectorProposal | null,
     aspectRatio: AspectRatio,
     exif?: ExifMetadata,
-    saveToDb = true
+    saveToDb = true,
+    preserveSession = false
   ) {
     if (
       v4Ref.current &&
@@ -337,8 +288,21 @@ export function App() {
     ) {
       revokeObjectUrlSafe(v4Ref.current.result.objectUrl);
     }
-    setV2Session(null);
-    setV3State(null);
+    if (!preserveSession) {
+      setV2Session(null);
+      setV3State(null);
+    } else {
+      setV3State((prev) => {
+        if (prev && prev.proposals.length === 1 && proposal) {
+          return {
+            proposals: [proposal],
+            initialSlot: proposal.slot,
+            singleProofUrl: result.objectUrl,
+          };
+        }
+        return prev;
+      });
+    }
     setV4State({
       result,
       proposal,
@@ -357,12 +321,14 @@ export function App() {
     proposal: DirectorProposal;
   }) {
     if (!masterRef.current) return;
+    v4OpenedFromEmptyRef.current = false;
     commitV4Master(
       masterRef.current,
       payload.result,
       payload.proposal,
       masterRef.current.aspectRatio,
       masterRef.current.exif,
+      true,
       true
     );
   }
@@ -413,11 +379,35 @@ export function App() {
       renderElapsedMs: 0,
       renderBytesReceived: 0,
       renderReferenceHint: "参考 14–24s",
+      renderModelLabel: "NB3 显影",
     });
 
     const wakeLock = await acquireWakeLock();
 
     try {
+      // Upload working master in parallel with Flash planning so 2K render starts with 0s upload delay
+      const workingAssetsPromise = Promise.all([
+        ensureUploadedAsset(currentMaster.workingBase64, currentMaster.mimeType, {
+          signal: controller.signal,
+          onUploadProgress: (loaded, total, done) => {
+            if (controller.signal.aborted) return;
+            setDirectTelemetry((prev) => ({
+              ...prev,
+              uploadLoadedBytes: Math.max(prev.uploadLoadedBytes, loaded),
+              uploadTotalBytes: Math.max(prev.uploadTotalBytes, total),
+              uploadDone: prev.uploadDone || done,
+            }));
+          },
+        }).catch(() => undefined),
+        currentRef
+          ? ensureUploadedAsset(
+              currentRef.workingBase64,
+              currentRef.mimeType,
+              { signal: controller.signal }
+            ).catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
+
       const planRes = await planDirectorStream(
         planReq,
         {
@@ -425,9 +415,9 @@ export function App() {
             if (controller.signal.aborted) return;
             setDirectTelemetry((prev) => ({
               ...prev,
-              uploadLoadedBytes: loaded,
-              uploadTotalBytes: total,
-              uploadDone: done,
+              uploadLoadedBytes: Math.max(prev.uploadLoadedBytes, loaded),
+              uploadTotalBytes: Math.max(prev.uploadTotalBytes, total),
+              uploadDone: prev.uploadDone || done,
               directorElapsedMs: Date.now() - directDirectorStartRef.current,
             }));
           },
@@ -448,14 +438,16 @@ export function App() {
         throw new Error("未生成导演指令，请重试");
       }
 
+      const [workingImage1AssetId, workingImage2AssetId] =
+        await workingAssetsPromise;
+      if (controller.signal.aborted) return;
+
       const renderStart = Date.now();
       directRenderStartRef.current = renderStart;
       setDirectRenderText(renderTitleText);
       setDirectTelemetry((prev) => ({
         ...prev,
-        uploadLoadedBytes: 0,
-        uploadTotalBytes: 0,
-        uploadDone: false,
+        uploadDone: Boolean(workingImage1AssetId),
         directorPhase: "done",
         directorElapsedMs: renderStart - directDirectorStartRef.current,
         renderPhase: "active",
@@ -463,16 +455,19 @@ export function App() {
         renderBytesReceived: 0,
       }));
 
-      // Master Origin Rule: ALWAYS target turn-0 Image 1 (`currentMaster.workingBase64`)
+      // Master Origin Rule: ALWAYS target turn-0 Image 1 (`currentMaster.workingBase64` via cached assetId)
       const result = await renderDirectorStream(
         {
           compiledPrompt: proposal.compiledPrompt,
           aspectRatio: currentMaster.aspectRatio,
           tier: "2K",
+          delivery: "binary_result",
+          image1AssetId: workingImage1AssetId,
           image1Base64: currentMaster.workingBase64,
           image1MimeType: currentMaster.mimeType,
           ...(currentRef
             ? {
+                image2AssetId: workingImage2AssetId,
                 image2Base64: currentRef.workingBase64,
                 image2MimeType: currentRef.mimeType,
               }
@@ -483,9 +478,9 @@ export function App() {
             if (controller.signal.aborted) return;
             setDirectTelemetry((prev) => ({
               ...prev,
-              uploadLoadedBytes: loaded,
-              uploadTotalBytes: total,
-              uploadDone: done,
+              uploadLoadedBytes: Math.max(prev.uploadLoadedBytes, loaded),
+              uploadTotalBytes: Math.max(prev.uploadTotalBytes, total),
+              uploadDone: prev.uploadDone || done,
               renderElapsedMs: Date.now() - directRenderStartRef.current,
             }));
           },
@@ -502,6 +497,14 @@ export function App() {
                 prev.renderBytesReceived,
                 ev.bytesReceived
               ),
+              ...(ev.fallbackFrom
+                ? {
+                    fallbackNotice:
+                      ev.fallbackReason === "TIMEOUT"
+                        ? "NB3超时→自动切备用"
+                        : "NB3拥堵→自动切备用",
+                  }
+                : {}),
             }));
           },
         },
@@ -514,6 +517,7 @@ export function App() {
       }
 
       triggerTactileTick();
+      v4OpenedFromEmptyRef.current = false;
       commitV4Master(
         currentMaster,
         result,
@@ -549,7 +553,7 @@ export function App() {
       currentMaster,
       currentRef,
       titleText: "正在规划精确手术直修…",
-      renderTitleText: "正在基于 00 RAW 直修 2K 母版…",
+      renderTitleText: "正在基于原片直修 2K 成片…",
       failFallback: "直修失败，请重试",
       planReq: {
         mode: "surgical",
@@ -619,6 +623,7 @@ export function App() {
     setDrawerOpen(false);
     directAbortRef.current?.abort();
     const seq = ++rollLoadSeqRef.current;
+    v4OpenedFromEmptyRef.current = !masterRef.current;
 
     // Clear any stale V4 master immediately so premature taps cannot act on the previous roll
     if (v4Ref.current) {
@@ -667,7 +672,7 @@ export function App() {
       objectUrl: masterUrl,
       blob: roll.masterBlob,
       mimeType: roll.masterBlob.type || "image/jpeg",
-      model: roll.tier === "1K" ? "gemini-3.1-flash-image" : "gemini-3-pro-image",
+      model: "gemini-nano-banana-3",
       tier: roll.tier,
       aspectRatio: roll.aspectRatio,
     };
@@ -691,39 +696,6 @@ export function App() {
       singleProofUrl: v4State.result.objectUrl,
     });
     setView("V3");
-  }
-
-  if (authPhase === "checking") {
-    return (
-      <main className="darkroom-shell flex-1 items-center justify-center px-6">
-        <div className="flex flex-col items-center gap-3 text-center">
-          <div className="flex items-center gap-2.5">
-            <span
-              aria-hidden="true"
-              className="leica-led-red inline-block h-2.5 w-2.5 animate-pulse rounded-full"
-            />
-            <span className="font-optic text-[11px] tracking-[0.22em] text-[var(--ink-primary)] uppercase">
-              MARC PHOTO · DARKROOM
-            </span>
-          </div>
-          <p className="font-optic text-[11px] tracking-[0.14em] text-[var(--ink-muted)]">
-            VERIFYING PASSCODE…
-          </p>
-        </div>
-      </main>
-    );
-  }
-
-  if (authPhase === "locked") {
-    return (
-      <PasscodeGateV0
-        initialNotice={lockNotice}
-        onUnlocked={() => {
-          setLockNotice(null);
-          setAuthPhase("unlocked");
-        }}
-      />
-    );
   }
 
   const canRenderV4 = view === "V4" && v4State !== null;
@@ -757,11 +729,12 @@ export function App() {
           referenceImage={referenceImage}
           referenceRole={referenceRole}
           onMasterLoaded={handleMasterLoaded}
+          onClearMaster={resetDarkroomSession}
+          onOpenRoll={(roll) => void handleOpenRollFromDrawer(roll)}
           onReferenceLoaded={handleReferenceLoaded}
           onReferenceRoleChange={setReferenceRole}
           onClearReference={handleClearReference}
           onStartBlindPick={handleStartBlindPick}
-          onLockDarkroom={handleLockDarkroom}
           onOpenDrawer={handleOpenDrawer}
           onOpenRecipesDrawer={() => handleOpenDrawer("recipes")}
           onSurgicalSubmit={(instruction) => void handleSurgicalSubmit(instruction)}
@@ -776,8 +749,8 @@ export function App() {
         <main className="darkroom-shell flex-1 items-center justify-center px-6">
           <div className="flex flex-col items-center gap-3 text-center">
             <ShutterApertureSpinner size={48} />
-            <p className="font-optic text-[11px] tracking-[0.16em] text-[var(--accent-amber)] uppercase">
-              LOADING FILM ROLL…
+            <p className="text-[12.5px] text-[var(--accent-amber)]">
+              正在展开胶卷成片…
             </p>
           </div>
         </main>
@@ -793,17 +766,26 @@ export function App() {
           exif={v4State.exif ?? master?.exif}
           proposal={v4State.proposal}
           canContinueRefine={Boolean(master && v4State.proposal)}
+          onBack={() => {
+            if (v3State) {
+              setView("V3");
+            } else if (v2Session) {
+              setView("V2");
+            } else if (v4OpenedFromEmptyRef.current) {
+              resetDarkroomSession();
+            } else {
+              setView("V1");
+            }
+          }}
           onContinueRefine={handleContinueRefineFromV4}
           onNextPhoto={() => {
             triggerTactileTick();
             resetDarkroomSession();
           }}
-          onLockDarkroom={handleLockDarkroom}
-          onOpenDrawer={handleOpenDrawer}
         />
       ) : null}
 
-      {!showV1 && !canRenderV4 && master ? (
+      {!showV1 && master ? (
         <>
           {v2Session ? (
             <ContactSheetV2
@@ -848,25 +830,29 @@ export function App() {
                     }
                   : undefined
               }
+              onBackToViewfinder={() => {
+                setV3State(null);
+                setView("V1");
+              }}
               onMasterPrinted={handleMasterPrinted}
             />
           ) : null}
         </>
       ) : null}
 
-      {/* Direct 2K Anti-Blackbox Telemetry Overlay (V1 Surgical / D1 Recipe 1-Step) */}
+      {/* Direct 2K Anti-Blackbox Telemetry Overlay */}
       {directRenderBusy ? (
         <div
           role="status"
           aria-live="polite"
-          className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-4 bg-[#09090B]/86 px-5 text-center backdrop-blur-xs"
+          className="fixed inset-0 z-40 flex flex-col items-center justify-center gap-4 bg-[#0B0B0D]/88 px-5 text-center backdrop-blur-sm"
         >
-          <ShutterApertureSpinner size={64} />
-          <p className="font-optic text-[11px] tracking-[0.18em] text-[var(--accent-amber)] uppercase">
-            DARKROOM DIRECT · 2K · 00 RAW ORIGIN
+          <ShutterApertureSpinner size={60} />
+          <p className="font-optic text-[11.5px] tracking-[0.14em] text-[var(--accent-amber)] uppercase">
+            DARKROOM DIRECT · 2K · NB3
           </p>
           <p className="text-[13px] text-[var(--ink-primary)]">
-            {directRenderText || "正在基于 00 RAW 冲印 2K 成片…"}
+            {directRenderText || "正在基于原片冲印 2K 成片…"}
           </p>
           <div className="w-full max-w-[360px]">
             <TelemetryBar

@@ -442,7 +442,7 @@ export function buildFlashPlanRequest(
     {
       inlineData: {
         mimeType: req.image1MimeType,
-        data: stripLeadingStripPrefix(req.image1PreviewBase64),
+        data: stripLeadingStripPrefix(req.image1PreviewBase64 ?? ""),
       },
     },
   ];

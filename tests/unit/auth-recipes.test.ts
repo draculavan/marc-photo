@@ -127,8 +127,8 @@ describe("auth.ts — constant-time passcode verification & hashing", () => {
     expect(await verifyPasscodeConstantTime("sample-darkroom-key", null)).toBe(false);
     expect(await verifyPasscodeConstantTime("wrong", "sample-darkroom-key")).toBe(false);
     // Same-length mismatch
-    expect(await verifyPasscodeConstantTime("marcpXoto", "sample-darkroom-key")).toBe(false);
-    expect(await verifyPasscodeConstantTime("marcphotO", "sample-darkroom-key")).toBe(false);
+    expect(await verifyPasscodeConstantTime("sample-darkroom-kXy", "sample-darkroom-key")).toBe(false);
+    expect(await verifyPasscodeConstantTime("sample-darkroom-keY", "sample-darkroom-key")).toBe(false);
   });
 
   it("accepts exact passcode matches", async () => {

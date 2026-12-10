@@ -350,3 +350,55 @@ export function ShutterIrisSvg({ size = 64, ...props }: OpticalIconProps) {
     </svg>
   );
 }
+
+export function PhotoTrayPlusIcon({ size = 44, ...props }: OpticalIconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 48 48"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      <rect
+        x="7"
+        y="12"
+        width="24"
+        height="19"
+        rx="3"
+        transform="rotate(-7 19 21.5)"
+        opacity="0.45"
+      />
+      <rect x="13" y="13" width="24" height="19" rx="3" fill="rgba(16,16,20,0.65)" />
+      <path d="M17.5 27.5l4.2-4.2a1.4 1.4 0 0 1 2 0L27 26.5" />
+      <circle cx="21.5" cy="19" r="1.4" />
+      <circle cx="37" cy="32" r="6.5" fill="rgba(228,168,75,0.92)" stroke="#15110A" strokeWidth="1.2" />
+      <path d="M37 29.3v5.4" stroke="#15110A" strokeWidth="1.8" />
+      <path d="M34.3 32h5.4" stroke="#15110A" strokeWidth="1.8" />
+    </svg>
+  );
+}
+
+export function RecipeBookmarkIcon({ size = 18, ...props }: OpticalIconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      {...props}
+    >
+      <path d="M7 4.5h10a1.5 1.5 0 0 1 1.5 1.5v14l-6.5-3.8L5.5 20V6A1.5 1.5 0 0 1 7 4.5z" />
+    </svg>
+  );
+}

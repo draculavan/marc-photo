@@ -13,7 +13,6 @@ import {
 } from "../lib/history-db";
 import { revokeObjectUrlSafe } from "../lib/image-pipeline";
 import { triggerTactileTick } from "../lib/tactile";
-import { CornerScrew } from "./HardwareBezel";
 import { ApertureIcon, CheckIcon, CloseIcon, FilmRollIcon, StarIcon } from "./Icons";
 
 export type DrawerTab = "recipes" | "history";
@@ -294,27 +293,25 @@ export function DrawerD1({
         className="absolute inset-0 bg-black/74 backdrop-blur-[2px]"
       />
 
-      {/* Half-Screen Leica Anodized Matte-Black Drawer with Brass Latch */}
+      {/* Half-Screen Darkroom Light-Table Drawer */}
       <section
         role="dialog"
         aria-modal="true"
         aria-label="胶卷与云端配方盒"
-        className="leica-deck relative z-10 flex max-h-[72dvh] min-h-[48dvh] w-full flex-col rounded-t-[10px] border-t border-[#383842] pb-[var(--safe-bottom)] text-[var(--ink-primary)] shadow-[0_-20px_54px_rgba(0,0,0,0.88)]"
+        className="lt-deck relative z-10 flex max-h-[76dvh] min-h-[48dvh] w-full flex-col rounded-t-[20px] border-t border-white/12 pb-[var(--safe-bottom)] text-[var(--ink-primary)] shadow-[0_-20px_54px_rgba(0,0,0,0.88)]"
       >
-        {/* Top Brass Chamfered Pull-Tab Latch + Corner Screws */}
-        <div className="relative shrink-0 border-b border-[#24242B] px-3.5 pb-3 pt-4">
+        {/* Top Native iOS Drag Handle + Tabs */}
+        <div className="relative shrink-0 border-b border-white/[0.07] px-3.5 pb-3 pt-3">
           <div
             aria-hidden="true"
-            className="leica-brass-plate absolute left-1/2 top-0 h-2 w-24 -translate-x-1/2 -translate-y-1/2 rounded-[2px]"
+            className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-white/20"
           />
-          <CornerScrew className="absolute left-3 top-2.5" />
-          <CornerScrew className="absolute right-3 top-2.5" />
 
-          <div className="mt-1 flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
             <div
               role="tablist"
               aria-label="暗房抽屉分页"
-              className="flex items-center gap-1.5"
+              className="flex items-center gap-2"
             >
               <button
                 type="button"
@@ -324,10 +321,10 @@ export function DrawerD1({
                   triggerTactileTick();
                   setActiveTab("recipes");
                 }}
-                className={`flex h-9 cursor-pointer items-center gap-1.5 rounded-[5px] px-3 text-[12px] font-medium transition-colors ${
+                className={`flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium transition-colors ${
                   activeTab === "recipes"
-                    ? "leica-btn-brass"
-                    : "leica-btn text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    ? "lt-pill-amber"
+                    : "lt-pill text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <StarIcon size={13} filled={activeTab === "recipes"} />
@@ -342,14 +339,14 @@ export function DrawerD1({
                   triggerTactileTick();
                   setActiveTab("history");
                 }}
-                className={`flex h-9 cursor-pointer items-center gap-1.5 rounded-[5px] px-3 text-[12px] font-medium transition-colors ${
+                className={`flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium transition-colors ${
                   activeTab === "history"
-                    ? "leica-btn-brass"
-                    : "leica-btn text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    ? "lt-pill-amber"
+                    : "lt-pill text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <FilmRollIcon size={13} />
-                <span>本机最近胶卷</span>
+                <span>胶卷档案</span>
               </button>
             </div>
 
@@ -357,7 +354,7 @@ export function DrawerD1({
               type="button"
               onClick={onClose}
               aria-label="关闭抽屉"
-              className="leica-btn flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              className="lt-pill flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
               <CloseIcon size={15} />
             </button>
@@ -373,8 +370,8 @@ export function DrawerD1({
                   尚未载入原片，点击任意配方将先唤起相册选图。
                 </p>
               ) : (
-                <p className="font-optic text-[10.5px] tracking-[0.04em] text-[var(--ink-muted)]">
-                  点击配方基于 00 RAW 一步直出 2K 母版（最多 100 条）
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  点击配方基于原片一步直出 2K 成片（最多 100 条）
                 </p>
               )}
 
@@ -393,12 +390,12 @@ export function DrawerD1({
                   <span>正在同步云端暗房配方…</span>
                 </div>
               ) : recipes.length === 0 ? (
-                <div className="leica-oled rounded-[6px] px-4 py-8 text-center">
-                  <p className="text-[12.5px] text-[var(--ink-primary)]">
+                <div className="lt-oled rounded-[12px] px-4 py-8 text-center">
+                  <p className="text-[13px] text-[var(--ink-primary)]">
                     暂无云端暗房配方
                   </p>
-                  <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
-                    在 V4 母版成片页点击「存为暗房配方」即可跨设备同步。
+                  <p className="mt-1 text-[11.5px] text-[var(--ink-muted)]">
+                    在成片验收页点击「存配方」即可跨设备同步。
                   </p>
                 </div>
               ) : (
@@ -410,7 +407,7 @@ export function DrawerD1({
                     return (
                       <li
                         key={recipe.id}
-                        className="rounded-[6px] border border-[#2C2C34] bg-[#0D0D10] p-3 transition-colors hover:border-[var(--accent-amber)]/75 hover:bg-[#19150E]"
+                        className="rounded-[12px] border border-white/[0.08] bg-[#0F0F13] p-3 transition-colors hover:border-[var(--accent-amber)]/65 hover:bg-[#19150E]"
                       >
                         {isRenaming ? (
                           <form
@@ -425,12 +422,12 @@ export function DrawerD1({
                               autoFocus
                               disabled={busy}
                               aria-label="新配方名称"
-                              className="leica-oled h-8 min-w-0 flex-1 rounded-[4px] px-2.5 text-[12px] text-[var(--ink-primary)] focus:border-[var(--accent-amber)] focus:outline-none"
+                              className="lt-oled h-8 min-w-0 flex-1 rounded-full px-3 text-[12px] text-[var(--ink-primary)] focus:border-[var(--accent-amber)] focus:outline-none"
                             />
                             <button
                               type="submit"
                               disabled={busy || !renameDraft.trim()}
-                              className="leica-brass-plate flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-[4px] px-2.5 text-[11.5px] font-semibold disabled:opacity-45"
+                              className="lt-amber-cta flex h-8 shrink-0 cursor-pointer items-center gap-1 px-3 text-[11.5px] font-semibold disabled:opacity-45"
                             >
                               <CheckIcon size={12} />
                               <span>保存</span>
@@ -438,7 +435,7 @@ export function DrawerD1({
                             <button
                               type="button"
                               onClick={() => setRenamingId(null)}
-                              className="leica-btn h-8 shrink-0 cursor-pointer rounded-[4px] px-2 text-[11.5px] text-[var(--ink-muted)]"
+                              className="lt-pill h-8 shrink-0 cursor-pointer rounded-full px-2.5 text-[11.5px] text-[var(--ink-muted)]"
                             >
                               取消
                             </button>
@@ -471,7 +468,7 @@ export function DrawerD1({
                                   setRenamingId(recipe.id);
                                   setRenameDraft(recipe.name);
                                 }}
-                                className="leica-btn h-7 cursor-pointer rounded-[4px] px-2.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-45"
+                                className="lt-pill h-7 cursor-pointer rounded-full px-2.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-45"
                               >
                                 重命名
                               </button>
@@ -479,7 +476,7 @@ export function DrawerD1({
                                 type="button"
                                 disabled={busy}
                                 onClick={() => void handleDeleteRecipe(recipe.id)}
-                                className="leica-btn h-7 cursor-pointer rounded-[4px] px-2.5 text-[11px] text-[var(--ink-muted)] hover:border-[var(--accent-red)]/65 hover:text-[var(--accent-red)] disabled:opacity-45"
+                                className="lt-pill h-7 cursor-pointer rounded-full px-2.5 text-[11px] text-[var(--ink-muted)] hover:border-[var(--accent-red)]/65 hover:text-[var(--accent-red)] disabled:opacity-45"
                               >
                                 删除
                               </button>
@@ -513,11 +510,11 @@ export function DrawerD1({
                   <span>正在读取本机胶卷库…</span>
                 </div>
               ) : rolls.length === 0 ? (
-                <div className="leica-oled rounded-[6px] px-4 py-8 text-center">
-                  <p className="text-[12.5px] text-[var(--ink-primary)]">
+                <div className="lt-oled rounded-[12px] px-4 py-8 text-center">
+                  <p className="text-[13px] text-[var(--ink-primary)]">
                     暂无本机最近胶卷
                   </p>
-                  <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+                  <p className="mt-1 text-[11.5px] text-[var(--ink-muted)]">
                     完成母版冲印或直修后会自动收录到此，可随时重新导出或微调。
                   </p>
                 </div>
@@ -530,7 +527,7 @@ export function DrawerD1({
                     return (
                       <li
                         key={roll.id}
-                        className="flex items-center justify-between gap-2.5 rounded-[6px] border border-[#2C2C34] bg-[#0D0D10] p-2.5 transition-colors hover:border-[var(--accent-amber)]/70 hover:bg-[#19150E]"
+                        className="flex items-center justify-between gap-2.5 rounded-[12px] border border-white/[0.08] bg-[#0F0F13] p-2.5 transition-colors hover:border-[var(--accent-amber)]/65 hover:bg-[#19150E]"
                       >
                         <button
                           type="button"
@@ -570,7 +567,7 @@ export function DrawerD1({
                           disabled={deleting}
                           onClick={() => void handleDeleteRoll(roll.id)}
                           aria-label={`删除 ${roll.label}`}
-                          className="leica-btn h-7 shrink-0 cursor-pointer rounded-[4px] px-2.5 text-[11px] text-[var(--ink-muted)] hover:border-[var(--accent-red)]/65 hover:text-[var(--accent-red)] disabled:opacity-45"
+                          className="lt-pill h-7 shrink-0 cursor-pointer rounded-full px-2.5 text-[11px] text-[var(--ink-muted)] hover:border-[var(--accent-red)]/65 hover:text-[var(--accent-red)] disabled:opacity-45"
                         >
                           删除
                         </button>

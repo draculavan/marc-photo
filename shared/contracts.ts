@@ -31,9 +31,11 @@ export interface PlanRequest {
   mode: PlanMode;
   scope?: string;
   aspectRatio: AspectRatio;
-  image1PreviewBase64: string;
+  image1PreviewBase64?: string;
+  image1AssetId?: string;
   image1MimeType: "image/jpeg" | "image/png";
   image2PreviewBase64?: string;
+  image2AssetId?: string;
   image2MimeType?: "image/jpeg" | "image/png";
   image2Role?: ReferenceRole;
   excludedGeneIds?: string[];
@@ -111,15 +113,53 @@ export interface PlanResponse {
   proposals: DirectorProposal[];
 }
 
+export type RenderDeliveryMode = "inline_sse" | "binary_result";
+
 export interface RenderRequest {
   compiledPrompt: string;
   aspectRatio: AspectRatio;
   tier: RenderTier;
-  image1Base64: string;
+  image1Base64?: string;
+  image1AssetId?: string;
   image1MimeType: "image/jpeg" | "image/png";
   image2Base64?: string;
+  image2AssetId?: string;
   image2MimeType?: "image/jpeg" | "image/png";
   attempt?: number;
+  delivery?: RenderDeliveryMode;
+}
+
+export interface AssetUploadResponse {
+  ok: true;
+  assetId: string;
+  mimeType: "image/jpeg" | "image/png";
+  bytes: number;
+}
+
+export interface RenderImageReadyEvent {
+  ok: true;
+  resultId: string;
+  mimeType: string;
+  bytes: number;
+  elapsedMs: number;
+  attempt: number;
+  model: string;
+  fallbackFrom?: string;
+  fallbackReason?: string;
+  optimized?: boolean;
+}
+
+export interface RenderImageInlineEvent {
+  ok: true;
+  mimeType: string;
+  base64: string;
+  bytes: number;
+  elapsedMs: number;
+  attempt: number;
+  model: string;
+  fallbackFrom?: string;
+  fallbackReason?: string;
+  optimized?: boolean;
 }
 
 export interface PlanPreliminarySlot {
@@ -190,6 +230,9 @@ export interface RenderProgressEvent {
   uploadLoadedBytes?: number;
   uploadTotalBytes?: number;
   attempt: number;
+  model?: string;
+  fallbackFrom?: string;
+  fallbackReason?: string;
 }
 
 export interface RecipeRecord {

@@ -1,2 +1,3 @@
 GEMINI_API_KEY=your_gemini_api_key_here
+# Optional: scopes Cloudflare KV saved-recipe namespace (startup passcode gate removed in v1.2.0)
 DARKROOM_PASSCODE=replace_with_your_own_passcode

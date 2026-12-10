@@ -5,7 +5,8 @@ import { performance } from "node:perf_hooks";
 const REPO_ROOT = process.cwd();
 const DEV_VARS_PATH = path.join(REPO_ROOT, ".dev.vars");
 const SAMPLE_PHOTO_PATH =
-  "G:\\AntigravityProjects\\Marc Photo\\2026-12-05_现场演出人像\\final_01_dark_gold.jpg";
+  process.env.SAMPLE_PHOTO_PATH ||
+  path.join(REPO_ROOT, "samples", "portrait.jpg");
 const TMP_DIR = path.join(REPO_ROOT, "tmp");
 
 function loadDevVars(filePath) {

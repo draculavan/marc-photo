@@ -10,6 +10,8 @@ export interface TelemetryStageData {
   renderElapsedMs: number;
   renderBytesReceived: number;
   renderReferenceHint?: string;
+  renderModelLabel?: string;
+  fallbackNotice?: string;
 }
 
 function formatKb(bytes: number): string {
@@ -29,14 +31,12 @@ function formatSec(ms: number): string {
 export function computeRealTelemetryProgress(data: TelemetryStageData): number {
   let pct = 0;
 
-  // Stage 1: Upload (up to 15%)
   if (data.uploadDone) {
     pct += 15;
   } else if (data.uploadTotalBytes > 0) {
     pct += Math.min(14, (data.uploadLoadedBytes / data.uploadTotalBytes) * 14);
   }
 
-  // Stage 2: Director (up to 25%)
   if (data.directorPhase === "done" || data.directorPhase === "skipped") {
     pct += 25;
   } else if (data.directorPhase === "active") {
@@ -51,11 +51,9 @@ export function computeRealTelemetryProgress(data: TelemetryStageData): number {
     }
   }
 
-  // Stage 3: US-West Render (up to 60%)
   if (data.renderPhase === "done") {
     pct += 60;
   } else if (data.renderPhase === "streaming") {
-    // Real bytes arriving -> step between 30% and 56% of the render segment
     const streamBoost = Math.min(26, (data.renderBytesReceived / (250 * 1024)) * 5);
     pct += 28 + streamBoost;
   } else if (data.renderPhase === "active") {
@@ -76,7 +74,7 @@ export function TelemetryBar({
   onAbort?: () => void;
   overrideProgressPct?: number;
 }) {
-  const totalSegments = 28;
+  const totalSegments = 30;
   const pct =
     overrideProgressPct !== undefined
       ? Math.max(0, Math.min(100, Math.round(overrideProgressPct)))
@@ -100,9 +98,13 @@ export function TelemetryBar({
             : `${(data.directorElapsedMs / 1000).toFixed(1)}s`
           : "待命";
 
+  const modelPrefix = data.fallbackNotice
+    ? data.fallbackNotice
+    : data.renderModelLabel || "NB3 显影";
+
   const stage3Text =
     data.renderPhase === "done"
-      ? `${formatSec(data.renderElapsedMs)} ✓`
+      ? `${pct}% (${formatSec(data.renderElapsedMs)})`
       : data.renderPhase === "aborted"
         ? "已中止"
         : data.renderPhase === "error"
@@ -117,12 +119,11 @@ export function TelemetryBar({
     <div
       role="status"
       aria-live="polite"
-      aria-label="暗房实时遥测"
-      className="leica-oled rounded-[5px] px-2.5 py-2"
+      aria-label="暗房实时显影进度"
+      className="lt-oled rounded-[12px] px-3 py-2"
     >
-      {/* Top 3-stage pipeline line */}
-      <div className="font-optic flex items-center justify-between gap-1 text-[10px] leading-tight tracking-[0.01em]">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5">
+      <div className="font-optic flex items-center justify-between gap-2 text-[10.5px] leading-tight">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
           <span
             className={
               data.uploadDone
@@ -130,10 +131,10 @@ export function TelemetryBar({
                 : "text-[var(--ink-primary)]"
             }
           >
-            ① 传片 {stage1Text}
+            传片 {stage1Text}
           </span>
-          <span aria-hidden="true" className="text-[var(--ink-muted)]/60">
-            →
+          <span aria-hidden="true" className="text-[var(--ink-muted)]/50">
+            ·
           </span>
           <span
             className={
@@ -144,10 +145,10 @@ export function TelemetryBar({
                   : "text-[var(--ink-muted)]"
             }
           >
-            ② 导演 {stage2Text}
+            导演 {stage2Text}
           </span>
-          <span aria-hidden="true" className="text-[var(--ink-muted)]/60">
-            →
+          <span aria-hidden="true" className="text-[var(--ink-muted)]/50">
+            ·
           </span>
           <span
             className={
@@ -160,45 +161,43 @@ export function TelemetryBar({
                     : "text-[var(--ink-muted)]"
             }
           >
-            ③ 美西显影 {stage3Text}
+            {modelPrefix} {stage3Text}
           </span>
-        </div>
-      </div>
-
-      {/* Bottom segmented LED progress bar + Abort button */}
-      <div className="mt-1.5 flex items-center gap-2">
-        <div
-          aria-hidden="true"
-          className="flex h-2.5 min-w-0 flex-1 items-center gap-[2px] rounded-[2px] border border-[#1E1E24] bg-[#0B0B0D] px-1 py-0.5"
-        >
-          {Array.from({ length: totalSegments }, (_, idx) => {
-            const lit = idx < litSegments;
-            return (
-              <span
-                key={idx}
-                className={`h-full flex-1 rounded-[1px] transition-colors duration-150 ${
-                  lit
-                    ? "bg-[var(--accent-amber)] shadow-[0_0_6px_rgba(232,173,66,0.55)]"
-                    : "bg-[#1A1A20]"
-                }`}
-              />
-            );
-          })}
         </div>
 
         {active && onAbort ? (
           <button
             type="button"
             onClick={onAbort}
-            className="leica-btn font-optic h-6 shrink-0 cursor-pointer rounded-[3px] px-2 text-[10.5px] tracking-[0.04em] text-[var(--ink-primary)] hover:border-[var(--accent-red)] hover:text-[var(--accent-red)]"
+            className="lt-pill h-5.5 shrink-0 cursor-pointer rounded-full px-2.5 text-[10px] text-[var(--ink-primary)] hover:border-[var(--accent-red)] hover:text-[var(--accent-red)]"
           >
             中止
           </button>
         ) : (
-          <span className="font-optic shrink-0 text-[10px] text-[var(--accent-amber)]">
+          <span className="font-optic shrink-0 text-[10px] font-semibold text-[var(--accent-amber)]">
             {pct}%
           </span>
         )}
+      </div>
+
+      {/* Hairline Warm-Amber Segmented Lightbox Tick Track */}
+      <div
+        aria-hidden="true"
+        className="mt-1.5 flex h-1.5 w-full items-center gap-[2px] rounded-full bg-[#18181D] px-1"
+      >
+        {Array.from({ length: totalSegments }, (_, idx) => {
+          const lit = idx < litSegments;
+          return (
+            <span
+              key={idx}
+              className={`h-[3px] flex-1 rounded-full transition-colors duration-150 ${
+                lit
+                  ? "bg-[var(--accent-amber)] shadow-[0_0_6px_rgba(228,168,75,0.65)]"
+                  : "bg-white/[0.07]"
+              }`}
+            />
+          );
+        })}
       </div>
     </div>
   );

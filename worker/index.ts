@@ -1,5 +1,4 @@
 import type { ApiErrorResponse, AuthVerifyResponse } from "../shared/contracts.ts";
-import { requireDarkroomAuth } from "./auth.ts";
 import { GeminiProxyDO, type WorkerEnv } from "./proxy-do.ts";
 import { handleRecipesRequest } from "./recipes.ts";
 
@@ -28,11 +27,6 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname.startsWith("/api/")) {
-      const authError = await requireDarkroomAuth(request, env);
-      if (authError) {
-        return authError;
-      }
-
       if (url.pathname === "/api/auth/verify") {
         if (request.method !== "POST") {
           const err: ApiErrorResponse = { ok: false, error: "METHOD_NOT_ALLOWED" };
@@ -44,6 +38,31 @@ export default {
 
       if (url.pathname === "/api/recipes") {
         return handleRecipesRequest(request, env);
+      }
+
+      if (url.pathname === "/api/director/asset") {
+        if (request.method !== "POST") {
+          const err: ApiErrorResponse = { ok: false, error: "METHOD_NOT_ALLOWED" };
+          return jsonResponse(err, 405);
+        }
+        const stub = getWnamProxyStub(env);
+        const doUrl = new URL("https://gemini-proxy.internal/asset");
+        doUrl.search = url.search;
+        return stub.fetch(new Request(doUrl.toString(), request));
+      }
+
+      if (url.pathname.startsWith("/api/director/result/")) {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          const err: ApiErrorResponse = { ok: false, error: "METHOD_NOT_ALLOWED" };
+          return jsonResponse(err, 405);
+        }
+        const stub = getWnamProxyStub(env);
+        const resultId = url.pathname.slice("/api/director/result/".length);
+        const doUrl = new URL(
+          `https://gemini-proxy.internal/result/${resultId}`,
+        );
+        doUrl.search = url.search;
+        return stub.fetch(new Request(doUrl.toString(), request));
       }
 
       if (url.pathname === "/api/director/plan") {

@@ -111,9 +111,9 @@ async function readRecipes(kv: KVNamespace, key: string): Promise<RecipeRecord[]
 
 export async function handleRecipesRequest(
   request: Request,
-  env: { RECIPES_KV: KVNamespace; DARKROOM_PASSCODE: string },
+  env: { RECIPES_KV: KVNamespace; DARKROOM_PASSCODE?: string },
 ): Promise<Response> {
-  const hash = await passcodeHash(env.DARKROOM_PASSCODE);
+  const hash = await passcodeHash(env.DARKROOM_PASSCODE || "marc-photo-default");
   const key = recipesKvKey(hash);
 
   if (request.method === "GET") {

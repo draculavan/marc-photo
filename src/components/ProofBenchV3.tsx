@@ -6,9 +6,11 @@ import type {
   TweakPillId,
 } from "../../shared/contracts";
 import {
+  ensureUploadedAsset,
   isAbortError,
   isUnauthorizedError,
   planDirectorStream,
+  preloadUploadedAsset,
   renderDirectorStream,
   type RenderResult,
 } from "../api/client";
@@ -22,11 +24,7 @@ import {
 import { acquireWakeLock, releaseWakeLock } from "../lib/share";
 import { triggerTactileTick } from "../lib/tactile";
 import type { ProofTilesMap } from "./ContactSheetV2";
-import {
-  RotaryKnob,
-  ShutterApertureSpinner,
-  ViewfinderHousing,
-} from "./HardwareBezel";
+import { ShutterApertureSpinner } from "./HardwareBezel";
 import {
   ApertureIcon,
   ArrowLeftIcon,
@@ -90,6 +88,7 @@ export interface ProofBenchV3Props {
   singleProofUrl?: string;
   onBackToContactSheet?: () => void;
   onBackToMaster?: () => void;
+  onBackToViewfinder?: () => void;
   onMasterPrinted: (payload: {
     result: RenderResult;
     proposal: DirectorProposal;
@@ -106,6 +105,7 @@ export function ProofBenchV3({
   singleProofUrl,
   onBackToContactSheet,
   onBackToMaster,
+  onBackToViewfinder,
   onMasterPrinted,
 }: ProofBenchV3Props) {
   const isSingleProposal = proposals.length === 1;
@@ -180,6 +180,13 @@ export function ProofBenchV3({
           (p) => p.slot === borrowedSlot && p.slot !== activeProposal?.slot
         )
       : undefined;
+
+  useEffect(() => {
+    preloadUploadedAsset(master.workingBase64, master.mimeType);
+    if (referenceImage) {
+      preloadUploadedAsset(referenceImage.workingBase64, referenceImage.mimeType);
+    }
+  }, [master, referenceImage]);
 
   useEffect(() => {
     if (!printing) return;
@@ -380,6 +387,7 @@ export function ProofBenchV3({
       renderElapsedMs: 0,
       renderBytesReceived: 0,
       renderReferenceHint: refHint,
+      renderModelLabel: "NB3 显影",
     });
 
     const wakeLock = await acquireWakeLock();
@@ -388,6 +396,29 @@ export function ProofBenchV3({
 
     try {
       let targetProposal = activeProposal;
+
+      // Kick off (or reuse already-warmed) working master asset upload in parallel with refine plan
+      const workingAssetsPromise = Promise.all([
+        ensureUploadedAsset(master.workingBase64, master.mimeType, {
+          signal: controller.signal,
+          onUploadProgress: (loaded, total, done) => {
+            if (controller.signal.aborted) return;
+            setTelemetry((prev) => ({
+              ...prev,
+              uploadLoadedBytes: loaded,
+              uploadTotalBytes: total,
+              uploadDone: done,
+            }));
+          },
+        }).catch(() => undefined),
+        referenceImage
+          ? ensureUploadedAsset(
+              referenceImage.workingBase64,
+              referenceImage.mimeType,
+              { signal: controller.signal }
+            ).catch(() => undefined)
+          : Promise.resolve(undefined),
+      ]);
 
       if (hasRefinements) {
         directorStart = Date.now();
@@ -415,9 +446,9 @@ export function ProofBenchV3({
               if (controller.signal.aborted) return;
               setTelemetry((prev) => ({
                 ...prev,
-                uploadLoadedBytes: loaded,
-                uploadTotalBytes: total,
-                uploadDone: done,
+                uploadLoadedBytes: Math.max(prev.uploadLoadedBytes, loaded),
+                uploadTotalBytes: Math.max(prev.uploadTotalBytes, total),
+                uploadDone: prev.uploadDone || done,
                 directorElapsedMs: Date.now() - directorStart,
               }));
             },
@@ -443,28 +474,33 @@ export function ProofBenchV3({
         }));
       }
 
+      const [workingImage1AssetId, workingImage2AssetId] =
+        await workingAssetsPromise;
+      if (controller.signal.aborted) return;
+
       renderStart = Date.now();
       renderStartRef.current = renderStart;
       setTelemetry((prev) => ({
         ...prev,
-        uploadLoadedBytes: 0,
-        uploadTotalBytes: 0,
-        uploadDone: false,
+        uploadDone: Boolean(workingImage1AssetId),
         renderPhase: "active",
         renderElapsedMs: 0,
         renderBytesReceived: 0,
       }));
 
-      // Master Origin Rule: ALWAYS target turn-0 Image 1 (`master.workingBase64`)
+      // Master Origin Rule: ALWAYS target turn-0 Image 1 (`master.workingBase64` via cached assetId)
       const result = await renderDirectorStream(
         {
           compiledPrompt: targetProposal.compiledPrompt,
           aspectRatio: master.aspectRatio,
           tier,
+          delivery: "binary_result",
+          image1AssetId: workingImage1AssetId,
           image1Base64: master.workingBase64,
           image1MimeType: master.mimeType,
           ...(referenceImage
             ? {
+                image2AssetId: workingImage2AssetId,
                 image2Base64: referenceImage.workingBase64,
                 image2MimeType: referenceImage.mimeType,
               }
@@ -475,9 +511,9 @@ export function ProofBenchV3({
             if (controller.signal.aborted) return;
             setTelemetry((prev) => ({
               ...prev,
-              uploadLoadedBytes: loaded,
-              uploadTotalBytes: total,
-              uploadDone: done,
+              uploadLoadedBytes: Math.max(prev.uploadLoadedBytes, loaded),
+              uploadTotalBytes: Math.max(prev.uploadTotalBytes, total),
+              uploadDone: prev.uploadDone || done,
               renderElapsedMs: Date.now() - renderStart,
             }));
           },
@@ -491,6 +527,14 @@ export function ProofBenchV3({
                 prev.renderBytesReceived,
                 ev.bytesReceived
               ),
+              ...(ev.fallbackFrom
+                ? {
+                    fallbackNotice:
+                      ev.fallbackReason === "TIMEOUT"
+                        ? "NB3超时→自动切备用"
+                        : "NB3拥堵→自动切备用",
+                  }
+                : {}),
             }));
           },
         },
@@ -529,6 +573,19 @@ export function ProofBenchV3({
 
   const slotLabel = `0${activeProposal.slot}`;
   const exifLines = formatExifBarLines(master.exif, master.aspectRatio);
+  const compactExif = master.exif.hasExif
+    ? `${exifLines.primary} · ${exifLines.secondary
+        .split(" · ")
+        .filter((p) => p && p !== master.aspectRatio)
+        .slice(0, 3)
+        .join(" · ")}`
+    : `${master.width}×${master.height} · ${master.aspectRatio}`;
+
+  const backHandler = !isSingleProposal
+    ? onBackToContactSheet ?? onBackToViewfinder
+    : onBackToMaster ?? onBackToContactSheet ?? onBackToViewfinder;
+  const backLabel = "返回";
+
   const liveTelemetry: TelemetryStageData = {
     ...telemetry,
     directorElapsedMs:
@@ -543,60 +600,40 @@ export function ProofBenchV3({
 
   return (
     <main className="darkroom-shell h-[100dvh] w-full overflow-hidden">
-      {/* Top Anodized Header with Brass Nameplate */}
-      <header className="leica-deck flex shrink-0 items-center justify-between gap-2 border-b border-[#25252C] px-3 py-2">
-        {!isSingleProposal && onBackToContactSheet ? (
+      {/* Single-Row Native Navigation Header */}
+      <header className="lt-header grid h-12 shrink-0 grid-cols-[auto_1fr_auto] items-center gap-2 px-3">
+        {backHandler ? (
           <button
             type="button"
-            onClick={onBackToContactSheet}
+            onClick={backHandler}
             disabled={printing}
-            className="leica-btn flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-2.5 text-[11.5px] text-[var(--ink-primary)] disabled:opacity-50"
+            aria-label="返回上一页"
+            className="lt-nav-pill flex h-8 cursor-pointer items-center gap-1 px-3 text-[12.5px] font-medium disabled:opacity-50"
           >
-            <ArrowLeftIcon size={13} />
-            <span>四宫格</span>
-          </button>
-        ) : isSingleProposal && onBackToMaster ? (
-          <button
-            type="button"
-            onClick={onBackToMaster}
-            disabled={printing}
-            className="leica-btn flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-[5px] px-2.5 text-[11.5px] text-[var(--ink-primary)] disabled:opacity-50"
-          >
-            <ArrowLeftIcon size={13} />
-            <span>返回成片</span>
+            <ArrowLeftIcon size={14} />
+            <span>{backLabel}</span>
           </button>
         ) : (
-          <span className="font-optic rounded-[4px] border border-[#303038] bg-[#16161B] px-2 py-1 text-[10.5px] tracking-[0.1em] text-[var(--accent-amber)]">
-            V3 · 细审台
-          </span>
+          <span className="w-16" />
         )}
 
-        {/* Solid Brass Engraved Nameplate */}
-        <div className="leica-brass-plate flex min-w-0 items-center gap-1.5 rounded-[4px] px-2.5 py-1">
-          <span aria-hidden="true" className="h-1 w-1 shrink-0 rounded-full bg-[#3A290D]/70" />
-          <span className="font-optic shrink-0 text-[11px] font-bold tracking-[0.06em]">
-            {slotLabel}
-          </span>
-          <span className="opacity-60">·</span>
-          <span className="truncate text-[11.5px] font-semibold">
-            {activeProposal.label}
-          </span>
-          <span aria-hidden="true" className="h-1 w-1 shrink-0 rounded-full bg-[#3A290D]/70" />
-        </div>
+        <h1 className="truncate text-center text-[14px] font-semibold text-[var(--ink-primary)]">
+          {isSingleProposal ? activeProposal.label : `${slotLabel} ${activeProposal.label}`}
+        </h1>
 
         {/* Sibling Stepper */}
         {!isSingleProposal ? (
-          <div className="leica-oled flex h-8 shrink-0 items-center gap-0.5 rounded-[5px] px-1">
+          <div className="lt-pill flex h-8 shrink-0 items-center gap-0.5 rounded-full px-1">
             <button
               type="button"
               onClick={() => stepIndex(-1)}
               disabled={printing}
               aria-label="上一张小样"
-              className="font-optic flex h-6 w-6 cursor-pointer items-center justify-center rounded-[3px] text-[12px] text-[var(--ink-primary)] hover:text-[var(--accent-amber)] disabled:opacity-45"
+              className="font-optic flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[12px] text-[var(--ink-primary)] hover:text-[var(--accent-amber)] disabled:opacity-45"
             >
               &lt;
             </button>
-            <span className="font-optic px-1 text-[10.5px] text-[var(--ink-muted)]">
+            <span className="font-optic px-1 text-[11px] text-[var(--ink-muted)]">
               {safeIndex + 1}/{proposals.length}
             </span>
             <button
@@ -604,117 +641,86 @@ export function ProofBenchV3({
               onClick={() => stepIndex(1)}
               disabled={printing}
               aria-label="下一张小样"
-              className="font-optic flex h-6 w-6 cursor-pointer items-center justify-center rounded-[3px] text-[12px] text-[var(--ink-primary)] hover:text-[var(--accent-amber)] disabled:opacity-45"
+              className="font-optic flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[12px] text-[var(--ink-primary)] hover:text-[var(--accent-amber)] disabled:opacity-45"
             >
               &gt;
             </button>
           </div>
         ) : (
-          <span className="font-optic shrink-0 text-[10px] tracking-[0.08em] text-[var(--ink-muted)]">
-            00 RAW BASE
-          </span>
+          <span className="w-16" />
         )}
       </header>
 
-      {/* Thin Engraved EXIF Strip */}
-      <div className="shrink-0 px-3 pt-1.5">
-        <div className="leica-oled space-y-0.5 rounded-[4px] px-2.5 py-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-optic truncate text-[10px] text-[var(--accent-amber)]/90">
-              {exifLines.primary}
-            </span>
-            <span className="font-optic shrink-0 rounded-[2px] border border-[var(--accent-amber)]/50 bg-[#1B160D] px-1 text-[9.5px] text-[var(--accent-amber)]">
-              {master.aspectRatio}
-            </span>
-          </div>
-          {exifLines.secondary ? (
-            <div className="font-optic flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[9.5px] leading-tight text-[var(--ink-muted)]">
-              {exifLines.secondary
-                .split(" · ")
-                .filter((part) => part !== master.aspectRatio)
-                .map((part, idx) => (
-                  <span key={`${part}-${idx}`} className="whitespace-nowrap">
-                    {idx > 0 ? "· " : ""}
-                    {part}
-                  </span>
-                ))}
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Inspection Stage inside Stepped Metal Viewfinder */}
+      {/* Full-Bleed Inspection Stage */}
       <section
-        aria-label="小样细审与原片对照舞台"
+        aria-label="小样精修与原片对照"
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerEnd}
         onPointerCancel={handleStagePointerEnd}
         onContextMenu={(e) => e.preventDefault()}
-        className="relative flex min-h-0 flex-1 touch-none select-none flex-col px-3 py-2"
+        className="relative flex min-h-0 flex-1 touch-none select-none items-center justify-center overflow-hidden bg-[#070709] px-2.5 py-2.5"
       >
-        <ViewfinderHousing>
-          {currentProofUrl ? (
-            <div className="relative flex max-h-full max-w-full items-center justify-center">
-              <img
-                src={currentProofUrl}
-                alt={`${slotLabel} ${activeProposal.label} 小样预览`}
-                draggable={false}
-                style={{ aspectRatio: aspectRatioToCss(master.aspectRatio) }}
-                className={`block max-h-full max-w-full rounded-[2px] border border-[#2B2B33] bg-[#0B0B0E] object-contain transition-opacity duration-75 [-webkit-touch-callout:none] ${
-                  showingRaw ? "opacity-0" : "opacity-100"
-                }`}
-              />
+        {currentProofUrl ? (
+          <div className="relative flex max-h-full max-w-full items-center justify-center">
+            <img
+              src={currentProofUrl}
+              alt={`${slotLabel} ${activeProposal.label} 小样预览`}
+              draggable={false}
+              style={{ aspectRatio: aspectRatioToCss(master.aspectRatio) }}
+              className={`block max-h-full max-w-full rounded-[12px] object-contain shadow-[0_18px_46px_rgba(0,0,0,0.85)] transition-opacity duration-75 [-webkit-touch-callout:none] ${
+                showingRaw ? "opacity-0" : "opacity-100"
+              }`}
+            />
 
-              <img
-                src={master.workingObjectUrl}
-                alt="00 RAW 原始底片对照"
-                draggable={false}
-                style={{ aspectRatio: aspectRatioToCss(master.aspectRatio) }}
-                className={`pointer-events-none absolute inset-0 h-full w-full rounded-[2px] border border-[var(--accent-amber)]/75 bg-[#0B0B0E] object-contain transition-opacity duration-75 [-webkit-touch-callout:none] ${
-                  showingRaw ? "opacity-100" : "opacity-0"
-                }`}
-              />
+            <img
+              src={master.workingObjectUrl}
+              alt="原始底片对照"
+              draggable={false}
+              style={{ aspectRatio: aspectRatioToCss(master.aspectRatio) }}
+              className={`pointer-events-none absolute inset-0 h-full w-full rounded-[12px] object-contain ring-1 ring-[var(--accent-amber)]/75 transition-opacity duration-75 [-webkit-touch-callout:none] ${
+                showingRaw ? "opacity-100" : "opacity-0"
+              }`}
+            />
 
-              {showingRaw ? (
-                <span className="font-optic pointer-events-none absolute left-2 top-2 rounded-[3px] border border-[var(--accent-amber)] bg-[#09090B]/92 px-2 py-0.5 text-[10px] tracking-[0.08em] text-[var(--accent-amber)]">
-                  00 RAW · 原片
-                </span>
-              ) : null}
-
-              <span className="font-optic pointer-events-none absolute bottom-2 right-2 rounded-[3px] border border-[#2F2F37] bg-[#09090B]/82 px-2 py-0.5 text-[9.5px] tracking-[0.04em] text-[var(--ink-primary)] backdrop-blur-xs">
-                按住看 00 RAW{!isSingleProposal ? " · 左右滑切格" : ""}
+            {showingRaw ? (
+              <span className="pointer-events-none absolute left-3 top-3 rounded-full border border-[var(--accent-amber)] bg-[#0B0B0D]/85 px-3 py-0.5 text-[11px] font-medium text-[var(--accent-amber)] backdrop-blur-md">
+                原片对照
               </span>
-            </div>
-          ) : (
-            <div className="leica-oled flex flex-col items-center gap-2 rounded-[6px] px-6 py-8 text-center">
-              <ApertureIcon
-                size={22}
-                className={
-                  activeTile?.status === "error"
-                    ? "text-[var(--accent-red)]"
-                    : "animate-spin text-[var(--accent-amber)]"
-                }
-              />
-              <p className="text-[12.5px] text-[var(--ink-primary)]">
-                {activeTile?.status === "error"
-                  ? activeTile.errorMessage ?? "该格小样显影失败，请返回四宫格重洗"
-                  : "该格 1K 小样仍在显影中…"}
-              </p>
-            </div>
-          )}
-        </ViewfinderHousing>
+            ) : null}
+
+            <span className="lt-glass-chip font-optic pointer-events-none absolute bottom-3 left-1/2 max-w-[92%] -translate-x-1/2 truncate rounded-full px-3 py-1 text-[10.5px] text-[var(--ink-primary)]/90">
+              {compactExif} · 按住看原片{!isSingleProposal ? " · 左右滑切换" : ""}
+            </span>
+          </div>
+        ) : (
+          <div className="lt-oled flex flex-col items-center gap-2 rounded-[14px] px-6 py-8 text-center">
+            <ApertureIcon
+              size={24}
+              className={
+                activeTile?.status === "error"
+                  ? "text-[var(--accent-red)]"
+                  : "animate-spin text-[var(--accent-amber)]"
+              }
+            />
+            <p className="text-[13px] text-[var(--ink-primary)]">
+              {activeTile?.status === "error"
+                ? activeTile.errorMessage ?? "该格小样显影失败，请返回接触印相重洗"
+                : "该格小样仍在显影中…"}
+            </p>
+          </div>
+        )}
 
         {/* Printing Anti-Blackbox Telemetry Overlay */}
         {printing ? (
           <div
             role="status"
             aria-live="polite"
-            className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-[#09090B]/86 px-5 text-center backdrop-blur-xs"
+            className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-[#0B0B0D]/88 px-5 text-center backdrop-blur-sm"
           >
-            <ShutterApertureSpinner size={64} />
-            <p className="font-optic text-[11px] tracking-[0.18em] text-[var(--accent-amber)] uppercase">
-              DARKROOM PRINTING · {tier} · 00 RAW ORIGIN
+            <ShutterApertureSpinner size={60} />
+            <p className="font-optic text-[11.5px] tracking-[0.14em] text-[var(--accent-amber)] uppercase">
+              DARKROOM PRINTING · {tier} · NB3
             </p>
             <div className="w-full max-w-[360px]">
               <TelemetryBar
@@ -727,15 +733,15 @@ export function ProofBenchV3({
         ) : null}
       </section>
 
-      {/* Bottom Tweak & Circular Ruby Shutter Console */}
+      {/* Bottom Tweak & Master Print Deck */}
       <section
         aria-label="暗房微调与母版冲印台"
-        className="leica-deck shrink-0 space-y-2 border-t border-[#25252C] px-3 pb-3 pt-2"
+        className="lt-deck shrink-0 space-y-2.5 px-3 pb-3 pt-2.5"
       >
         {printError ? (
           <div
             role="alert"
-            className="flex items-center justify-between gap-2 rounded-[5px] border border-[var(--accent-red)]/55 bg-[var(--accent-red)]/12 px-2.5 py-1.5 text-[11.5px] text-[var(--ink-primary)]"
+            className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--accent-red)]/55 bg-[var(--accent-red)]/12 px-3 py-1.5 text-[11.5px] text-[var(--ink-primary)]"
           >
             <span className="truncate">{printError}</span>
             <button
@@ -753,7 +759,7 @@ export function ProofBenchV3({
           <div
             role="status"
             aria-live="polite"
-            className="flex items-center justify-between gap-2 rounded-[5px] border border-[var(--accent-amber)]/40 bg-[#1B160D] px-2.5 py-1 text-[11.5px] text-[var(--accent-amber)]"
+            className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--accent-amber)]/40 bg-[#19150E] px-3 py-1 text-[11.5px] text-[var(--accent-amber)]"
           >
             <span className="truncate">{printNotice}</span>
             <button
@@ -778,10 +784,10 @@ export function ProofBenchV3({
                 aria-pressed={active}
                 disabled={printing}
                 onClick={() => toggleTweakPill(pill.id)}
-                className={`flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 text-[11.5px] transition-colors disabled:opacity-50 ${
+                className={`flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-3.5 text-[12px] transition-colors disabled:opacity-50 ${
                   active
-                    ? "leica-btn-brass font-medium"
-                    : "leica-btn text-[var(--ink-primary)]"
+                    ? "lt-pill-amber font-medium"
+                    : "lt-pill text-[var(--ink-primary)]"
                 }`}
               >
                 {active ? <CheckIcon size={12} /> : null}
@@ -800,8 +806,8 @@ export function ProofBenchV3({
                 triggerTactileTick();
                 setBorrowPickerOpen((prev) => !prev);
               }}
-              className={`flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 text-[11.5px] transition-colors disabled:opacity-50 ${
-                borrowedProposal ? "leica-btn-brass font-medium" : "leica-btn text-[var(--ink-primary)]"
+              className={`flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-3.5 text-[12px] transition-colors disabled:opacity-50 ${
+                borrowedProposal ? "lt-pill-amber font-medium" : "lt-pill text-[var(--ink-primary)]"
               }`}
             >
               <span>
@@ -818,9 +824,9 @@ export function ProofBenchV3({
           <div
             role="region"
             aria-label="选择要借用元素的小样格"
-            className="leica-oled flex flex-wrap items-center gap-1.5 rounded-[5px] px-2.5 py-1.5"
+            className="lt-oled flex flex-wrap items-center gap-1.5 rounded-[12px] px-3 py-2"
           >
-            <span className="font-optic text-[10px] tracking-[0.06em] text-[var(--ink-muted)]">
+            <span className="text-[11px] text-[var(--ink-muted)]">
               借用格：
             </span>
             {siblingProposals.map((sib) => {
@@ -836,8 +842,8 @@ export function ProofBenchV3({
                     );
                     setBorrowPickerOpen(false);
                   }}
-                  className={`cursor-pointer rounded-[4px] px-2 py-1 text-[11px] transition-colors ${
-                    selected ? "leica-btn-brass" : "leica-btn text-[var(--ink-primary)]"
+                  className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] transition-colors ${
+                    selected ? "lt-pill-amber" : "lt-pill text-[var(--ink-primary)]"
                   }`}
                 >
                   0{sib.slot} · {sib.label}
@@ -859,122 +865,94 @@ export function ProofBenchV3({
           </div>
         ) : null}
 
-        {/* Row 2 & 3: Left (Voice/Text + 2K/4K Rotary Lever) + Right (Circular Ruby Shutter) */}
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-2">
-            {/* Voice/Text Input */}
-            <div className="leica-oled relative flex h-9 items-center rounded-[6px] px-1 transition-colors focus-within:border-[var(--accent-amber)]">
-              {speechSupported ? (
-                <button
-                  type="button"
-                  onClick={handleStartVoice}
-                  disabled={printing}
-                  aria-label={listeningVoice ? "停止语音输入" : "语音输入微调指令"}
-                  className={`ml-1 flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-[4px] transition-colors ${
-                    listeningVoice
-                      ? "text-[var(--accent-red)]"
-                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  <MicIcon size={14} />
-                </button>
-              ) : (
-                <span
-                  aria-hidden="true"
-                  className="ml-2 flex h-7 w-5 shrink-0 items-center justify-center text-[var(--ink-muted)]/55"
-                >
-                  <MicIcon size={13} />
-                </span>
-              )}
-              <input
-                type="text"
-                value={userInstruction}
-                onChange={(e) => setUserInstruction(e.target.value)}
-                disabled={printing}
-                placeholder="保留真实肤质与暗部层次…"
-                aria-label="一句微调指令"
-                className="no-inner-focus h-full min-w-0 flex-1 bg-transparent px-2 text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/75 focus:outline-none disabled:opacity-55"
-              />
-            </div>
-
-            {/* Bracketed [ 2K 默认  (Knob)  4K ] Selector */}
-            <div
-              role="group"
-              aria-label="冲印分辨率"
-              className="leica-oled inline-flex h-10 items-center gap-1.5 rounded-[6px] px-2"
-            >
-              <span aria-hidden="true" className="font-optic text-[12px] text-[var(--ink-muted)]">
-                [
-              </span>
-              <button
-                type="button"
-                aria-pressed={tier === "2K"}
-                disabled={printing}
-                onClick={() => {
-                  triggerTactileTick();
-                  setTier("2K");
-                }}
-                className={`font-optic cursor-pointer rounded-[4px] px-2 py-1 text-[11px] font-medium transition-colors ${
-                  tier === "2K"
-                    ? "text-[var(--accent-amber)]"
-                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                2K 默认
-              </button>
-
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-hidden="true"
-                disabled={printing}
-                onClick={() => {
-                  triggerTactileTick();
-                  setTier((prev) => (prev === "2K" ? "4K" : "2K"));
-                }}
-                className="flex cursor-pointer items-center justify-center"
-              >
-                <RotaryKnob turnedRight={tier === "4K"} size={24} />
-              </button>
-
-              <button
-                type="button"
-                aria-pressed={tier === "4K"}
-                disabled={printing}
-                onClick={() => {
-                  triggerTactileTick();
-                  setTier("4K");
-                }}
-                className={`font-optic cursor-pointer rounded-[4px] px-2 py-1 text-[11px] font-medium transition-colors ${
-                  tier === "4K"
-                    ? "text-[var(--accent-amber)]"
-                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                4K
-              </button>
-              <span aria-hidden="true" className="font-optic text-[12px] text-[var(--ink-muted)]">
-                ]
-              </span>
-            </div>
-          </div>
-
-          {/* Recessed Circular Ruby Shutter Button */}
-          <div className="shrink-0 rounded-full border border-[#2C2C34] bg-[#060608] p-1.5 shadow-[inset_0_2px_8px_rgba(0,0,0,0.92)]">
+        {/* Row 2: Voice/Text Refine Bar */}
+        <div className="lt-oled relative flex h-10 items-center rounded-full px-1.5 transition-colors focus-within:border-[var(--accent-amber)]">
+          {speechSupported ? (
             <button
               type="button"
+              onClick={handleStartVoice}
               disabled={printing}
-              onClick={() => void handlePrintMaster()}
-              className="leica-ruby-shutter flex h-[76px] w-[76px] cursor-pointer flex-col items-center justify-center rounded-full px-1 text-center text-[var(--ink-primary)] transition-transform active:scale-[0.97] disabled:cursor-wait disabled:opacity-60"
+              aria-label={listeningVoice ? "停止语音输入" : "语音输入微调指令"}
+              className={`ml-0.5 flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors ${
+                listeningVoice
+                  ? "text-[var(--accent-red)]"
+                  : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              }`}
             >
-              <span className="text-[11.5px] font-semibold leading-tight tracking-[0.02em]">
-                {printing ? "冲印中…" : "冲印母版"}
-              </span>
-              <span className="font-optic mt-0.5 text-[10px] text-white/90">
-                · {tier === "4K" ? "~28s" : "~18s"}
-              </span>
+              <MicIcon size={14} />
+            </button>
+          ) : (
+            <span
+              aria-hidden="true"
+              className="ml-1.5 flex h-7 w-5 shrink-0 items-center justify-center text-[var(--ink-muted)]/55"
+            >
+              <MicIcon size={13} />
+            </span>
+          )}
+          <input
+            type="text"
+            value={userInstruction}
+            onChange={(e) => setUserInstruction(e.target.value)}
+            disabled={printing}
+            placeholder="保留真实肤质与暗部层次…"
+            aria-label="一句微调指令"
+            className="no-inner-focus h-full min-w-0 flex-1 bg-transparent px-2 text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/75 focus:outline-none disabled:opacity-55"
+          />
+        </div>
+
+        {/* Row 3: Compact [2K | 4K] Segmented Switch + Full Crimson Action Bar */}
+        <div className="flex items-center gap-2.5">
+          <div
+            role="group"
+            aria-label="冲印分辨率"
+            className="lt-oled inline-flex h-11 shrink-0 items-center gap-1 rounded-full p-1"
+          >
+            <button
+              type="button"
+              aria-pressed={tier === "2K"}
+              disabled={printing}
+              onClick={() => {
+                triggerTactileTick();
+                setTier("2K");
+              }}
+              className={`font-optic h-9 cursor-pointer rounded-full px-3 text-[12px] font-medium transition-colors ${
+                tier === "2K"
+                  ? "bg-[var(--accent-amber)]/20 text-[var(--accent-amber)]"
+                  : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              2K
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={tier === "4K"}
+              disabled={printing}
+              onClick={() => {
+                triggerTactileTick();
+                setTier("4K");
+              }}
+              className={`font-optic h-9 cursor-pointer rounded-full px-3 text-[12px] font-medium transition-colors ${
+                tier === "4K"
+                  ? "bg-[var(--accent-amber)]/20 text-[var(--accent-amber)]"
+                  : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              4K
             </button>
           </div>
+
+          <button
+            type="button"
+            disabled={printing}
+            onClick={() => void handlePrintMaster()}
+            className="lt-crimson-cta flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-center gap-2 px-4 text-[14px] font-semibold disabled:cursor-wait disabled:opacity-60"
+          >
+            <span>{printing ? "正在冲印母版…" : "冲印母版"}</span>
+            <span className="font-optic text-[11px] font-normal text-white/80">
+              · {tier === "4K" ? "~28s" : "~18s"}
+            </span>
+          </button>
         </div>
       </section>
     </main>
